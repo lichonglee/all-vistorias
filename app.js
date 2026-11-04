@@ -468,7 +468,11 @@ async function vEmitir(tb, v, o, fotos) {
       <div class="row" style="margin-top:10px"><button class="btn grow" data-e="fotografico:docx">Word (.docx)</button><button class="btn grow" data-e="fotografico:pdf">PDF</button></div></div>
     <div class="card" style="border-color:var(--a)"><b>Relatório Consolidado</b> ${last('consolidado') ? `<span class="chip">Rev. ${pad(last('consolidado').rev)}</span>` : ''}<div class="mut small">Vistoria técnica e registro fotográfico em um único documento, com uma só capa e um só cabeçalho (numeração RC).</div>
       <div class="row" style="margin-top:10px"><button class="btn grow" data-e="consolidado:docx">Word (.docx)</button><button class="btn grow" data-e="consolidado:pdf">PDF</button></div></div>
+    <div class="card"><b>Somente fotos</b><div class="mut small">Baixa as fotos em arquivo .zip (JPG numeradas, com data/hora/GPS gravados) e um arquivo legendas.txt. Não gera relatório nem registro no painel.</div>
+      <div class="sw"><input type="checkbox" id="fmk" checked><label for="fmk">Incluir setas, formas e números (marcações)</label></div>
+      <div class="row" style="margin-top:6px"><button class="btn grow" id="fzip">Baixar fotos (.zip)</button></div></div>
     <h3>Histórico de emissões</h3>${ems.map(e => `<div class="card small"><b>${esc(e.numero)} · Rev. ${pad(e.rev)}</b> <span class="chip mut">${e.formato.toUpperCase()}</span><div class="mut">${tipoNome(e.tipo)} · ${Rep.fTs(e.data)}${e.usuario ? ' · ' + esc(e.usuario) : ''}</div></div>`).join('') || '<div class="mut small">Nenhuma emissão registrada.</div>'}`;
+  $('#fzip').onclick = async e => { const b = e.currentTarget; b.disabled = true; const t0 = b.textContent; b.textContent = 'Gerando…'; try { await exportarFotos(v.id, $('#fmk').checked); } catch (x) { console.error(x); toast('Erro ao gerar: ' + x.message, 5000); } b.disabled = false; b.textContent = t0; };
   const nrev = $('#nrev'); if (nrev) nrev.checked = autoRev('tecnico') || autoRev('fotografico') || autoRev('consolidado');
   tb.querySelectorAll('[data-e]').forEach(b => b.onclick = async () => {
     const [tipo, fmt] = b.dataset.e.split(':'); b.disabled = true; const txt = b.textContent; b.textContent = 'Gerando…';
@@ -506,6 +510,44 @@ function baixar(blob, nome) { const a = document.createElement('a'); a.href = UR
 async function compartilhar(blob, nome) {
   const file = new File([blob], nome, { type: blob.type });
   try { if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: nome }); else toast('Este aparelho não compartilha arquivos: use Baixar.', 3500); } catch (e) { if (e.name !== 'AbortError') toast('Não foi possível compartilhar'); }
+}
+
+
+/* ---------- exportar somente fotos (.zip sem compressão) ---------- */
+const CRCT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u => { let c = 0xFFFFFFFF; for (let i = 0; i < u.length; i++) c = CRCT[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zipStore(files) {
+  const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+  const d = new Date(), dt = ((d.getFullYear() - 1980) << 9 | (d.getMonth() + 1) << 5 | d.getDate()), tm = (d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1);
+  for (const f of files) {
+    const nm = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30)); lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true); lh.setUint16(10, tm, true); lh.setUint16(12, dt, true); lh.setUint32(14, crc, true); lh.setUint32(18, sz, true); lh.setUint32(22, sz, true); lh.setUint16(26, nm.length, true); lh.setUint16(28, 0, true);
+    parts.push(lh.buffer, nm, f.data);
+    const ch = new DataView(new ArrayBuffer(46)); ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true); ch.setUint16(12, tm, true); ch.setUint16(14, dt, true); ch.setUint32(16, crc, true); ch.setUint32(20, sz, true); ch.setUint32(24, sz, true); ch.setUint16(28, nm.length, true); ch.setUint32(42, off, true);
+    cen.push(ch.buffer, nm); off += 30 + nm.length + sz;
+  }
+  const cs = cen.reduce((s, x) => s + (x.byteLength ?? x.length), 0);
+  const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, cs, true); end.setUint32(16, off, true);
+  return new Blob([...parts, ...cen, end.buffer], { type: 'application/zip' });
+}
+async function exportarFotos(vid, comMarcas) {
+  const v = await DB.get('vistorias', vid), o = await DB.get('obras', v.obraId);
+  const fotos = (await DB.by('fotos', 'vistoriaId', vid)).sort(byTs);
+  if (!fotos.length) return toast('Nenhuma foto registrada nesta vistoria.', 3500);
+  const files = [], txt = [`${o.nome} – ${v.local || ''}`, ''];
+  for (let i = 0; i < fotos.length; i++) {
+    const f = fotos[i], n = pad(i + 1), blob = (!comMarcas && f.base) ? f.base : f.blob;
+    files.push({ name: `Foto-${n}.jpg`, data: new Uint8Array(await blob.arrayBuffer()) });
+    const nt = comMarcas ? (f.notas || []).filter(x => x.txt).map(x => `   (${x.n}) ${x.txt}`) : [];
+    txt.push(`Foto ${n} – ${f.descricao || 'Sem descrição'}`, `   ${Rep.fTs(f.ts)} · ${Rep.fLoc(f)}`, ...nt, '');
+  }
+  files.push({ name: 'legendas.txt', data: new TextEncoder().encode('﻿' + txt.join('\r\n')) });
+  const blob = zipStore(files), nome = `FOTOS_${slug(o.nome)}_${slug(v.local)}.zip`;
+  const el = modal(`<h2>Fotos prontas</h2><div class="card small"><b>${esc(nome)}</b><div class="mut">${fotos.length} foto(s) · ${(blob.size / 1048576).toFixed(1)} MB</div></div>
+    <div class="row wrap"><button class="btn grow" id="dl">Baixar</button><button class="btn sec grow" id="sh">Compartilhar</button></div><button class="btn ghost block" id="cl" style="margin-top:10px">Fechar</button>`);
+  el.querySelector('#dl').onclick = () => baixar(blob, nome);
+  el.querySelector('#sh').onclick = () => compartilhar(blob, nome);
+  el.querySelector('#cl').onclick = closeModal;
 }
 
 /* ---------- PAINEL ADMINISTRATIVO ---------- */
