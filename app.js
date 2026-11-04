@@ -122,6 +122,7 @@ async function addPhotos(files, kind) {
     const ts = kind === 'cam' ? (lm && Math.abs(now - lm) < 15 * 60000 ? lm : now) : (lm || now);
     const { blob, w, h, stampLines } = await processImage(file, ts, pos, v);
     last = { id: DB.uid(), vistoriaId: v.id, blob, ts, lat: pos?.lat ?? null, lon: pos?.lon ?? null, acc: pos?.acc ?? null, descricao: '', origem: kind === 'cam' ? 'camera' : 'galeria', w, h, stampLines };
+    if (S.guardaOrig !== false) last.orig = file.slice(0, file.size, file.type || 'image/jpeg');
     await DB.put('fotos', last);
   }
   { const x = await DB.get('vistorias', v.id); x.nFotos = (await DB.by('fotos', 'vistoriaId', v.id)).length; await touchV(x); }
@@ -469,10 +470,12 @@ async function vEmitir(tb, v, o, fotos) {
     <div class="card" style="border-color:var(--a)"><b>Relatório Consolidado</b> ${last('consolidado') ? `<span class="chip">Rev. ${pad(last('consolidado').rev)}</span>` : ''}<div class="mut small">Vistoria técnica e registro fotográfico em um único documento, com uma só capa e um só cabeçalho (numeração RC).</div>
       <div class="row" style="margin-top:10px"><button class="btn grow" data-e="consolidado:docx">Word (.docx)</button><button class="btn grow" data-e="consolidado:pdf">PDF</button></div></div>
     <div class="card"><b>Somente fotos</b><div class="mut small">Baixa as fotos em arquivo .zip (JPG numeradas, com data/hora/GPS gravados) e um arquivo legendas.txt. Não gera relatório nem registro no painel.</div>
-      <div class="sw"><input type="checkbox" id="fmk" checked><label for="fmk">Incluir setas, formas e números (marcações)</label></div>
+      <label>Qualidade</label><select id="fq"><option value="rel">Das fotos do relatório (com carimbo e marcações)</option><option value="orig">Original da câmera (resolução e arquivo sem alterações)</option></select>
+      <div class="sw" id="fmkw"><input type="checkbox" id="fmk" checked><label for="fmk">Incluir setas, formas e números (marcações)</label></div>
       <div class="row" style="margin-top:6px"><button class="btn grow" id="fzip">Baixar fotos (.zip)</button></div></div>
     <h3>Histórico de emissões</h3>${ems.map(e => `<div class="card small"><b>${esc(e.numero)} · Rev. ${pad(e.rev)}</b> <span class="chip mut">${e.formato.toUpperCase()}</span><div class="mut">${tipoNome(e.tipo)} · ${Rep.fTs(e.data)}${e.usuario ? ' · ' + esc(e.usuario) : ''}</div></div>`).join('') || '<div class="mut small">Nenhuma emissão registrada.</div>'}`;
-  $('#fzip').onclick = async e => { const b = e.currentTarget; b.disabled = true; const t0 = b.textContent; b.textContent = 'Gerando…'; try { await exportarFotos(v.id, $('#fmk').checked); } catch (x) { console.error(x); toast('Erro ao gerar: ' + x.message, 5000); } b.disabled = false; b.textContent = t0; };
+  $('#fq').onchange = () => { $('#fmkw').hidden = $('#fq').value === 'orig'; };
+  $('#fzip').onclick = async e => { const b = e.currentTarget; b.disabled = true; const t0 = b.textContent; b.textContent = 'Gerando…'; try { await exportarFotos(v.id, $('#fmk').checked, $('#fq').value === 'orig'); } catch (x) { console.error(x); toast('Erro ao gerar: ' + x.message, 5000); } b.disabled = false; b.textContent = t0; };
   const nrev = $('#nrev'); if (nrev) nrev.checked = autoRev('tecnico') || autoRev('fotografico') || autoRev('consolidado');
   tb.querySelectorAll('[data-e]').forEach(b => b.onclick = async () => {
     const [tipo, fmt] = b.dataset.e.split(':'); b.disabled = true; const txt = b.textContent; b.textContent = 'Gerando…';
@@ -530,17 +533,19 @@ function zipStore(files) {
   const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, cs, true); end.setUint32(16, off, true);
   return new Blob([...parts, ...cen, end.buffer], { type: 'application/zip' });
 }
-async function exportarFotos(vid, comMarcas) {
+async function exportarFotos(vid, comMarcas, original) {
   const v = await DB.get('vistorias', vid), o = await DB.get('obras', v.obraId);
   const fotos = (await DB.by('fotos', 'vistoriaId', vid)).sort(byTs);
   if (!fotos.length) return toast('Nenhuma foto registrada nesta vistoria.', 3500);
-  const files = [], txt = [`${o.nome} – ${v.local || ''}`, ''];
+  let semOrig = 0; const files = [], txt = [`${o.nome} – ${v.local || ''}`, ''];
   for (let i = 0; i < fotos.length; i++) {
-    const f = fotos[i], n = pad(i + 1), blob = (!comMarcas && f.base) ? f.base : f.blob;
-    files.push({ name: `Foto-${n}.jpg`, data: new Uint8Array(await blob.arrayBuffer()) });
-    const nt = comMarcas ? (f.notas || []).filter(x => x.txt).map(x => `   (${x.n}) ${x.txt}`) : [];
+    const f = fotos[i], n = pad(i + 1), temOrig = original && f.orig, blob = temOrig ? f.orig : (!comMarcas && f.base) ? f.base : f.blob;
+    if (original && !f.orig) semOrig++;
+    files.push({ name: `Foto-${n}${temOrig ? '_original' : ''}.jpg`, data: new Uint8Array(await blob.arrayBuffer()) });
+    const nt = (comMarcas && !original) ? (f.notas || []).filter(x => x.txt).map(x => `   (${x.n}) ${x.txt}`) : [];
     txt.push(`Foto ${n} – ${f.descricao || 'Sem descrição'}`, `   ${Rep.fTs(f.ts)} · ${Rep.fLoc(f)}`, ...nt, '');
   }
+  if (semOrig) toast(`${semOrig} foto(s) sem original guardado: foram exportadas na versão do relatório.`, 5000);
   files.push({ name: 'legendas.txt', data: new TextEncoder().encode('﻿' + txt.join('\r\n')) });
   const blob = zipStore(files), nome = `FOTOS_${slug(o.nome)}_${slug(v.local)}.zip`;
   const el = modal(`<h2>Fotos prontas</h2><div class="card small"><b>${esc(nome)}</b><div class="mut">${fotos.length} foto(s) · ${(blob.size / 1048576).toFixed(1)} MB</div></div>
@@ -597,6 +602,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Responsável técnico (assinatura)</h3>${fld('Nome', 'rt.nome', S)}<div class="grid2">${fld('Título', 'rt.titulo', S, { ph: 'Ex.: Engenheiro Civil' })}${fld('CREA', 'rt.crea', S, { ph: 'Ex.: 12345/D-DF' })}</div></div>
     <div class="card"><h3 style="margin-top:0">Vistoriador (este aparelho)</h3>${fld('Seu nome (aparece no registro de emissões)', 'usuario', S)}
       <div class="sw"><input type="checkbox" data-f="carimbo" id="st" ${S.carimbo ? 'checked' : ''}><label for="st">Gravar data, hora e GPS na própria imagem</label></div>
+      <div class="sw"><input type="checkbox" data-f="guardaOrig" id="go" ${S.guardaOrig !== false ? 'checked' : ''}><label for="go">Guardar também a foto original da câmera (ocupa mais espaço)</label></div>
       <label>Tamanho máximo das fotos</label><select data-f="maxpx"><option value="1280" ${S.maxpx == 1280 ? 'selected' : ''}>Leve (1280 px)</option><option value="1600" ${S.maxpx == 1600 ? 'selected' : ''}>Padrão (1600 px)</option><option value="2400" ${S.maxpx == 2400 ? 'selected' : ''}>Alta (2400 px)</option></select></div>
     <div class="card"><h3 style="margin-top:0">PIN do painel administrativo</h3><p class="mut small">Impede que outra pessoa abra o Painel neste aparelho. É uma barreira simples de uso, não criptografia dos dados.</p>
       <div class="row"><input id="pin1" type="password" inputmode="numeric" placeholder="Novo PIN (4 a 12 dígitos)" maxlength="12"><button class="btn sm" id="sp">${S.pinHash ? 'Trocar' : 'Definir'}</button></div>${S.pinHash ? '<button class="btn ghost sm" id="rp" style="margin-top:8px">Remover PIN</button>' : ''}</div>
@@ -620,7 +626,7 @@ async function exportBackup(obraId) {
   for (const k of [new Date().getFullYear() - 1, new Date().getFullYear(), new Date().getFullYear() + 1]) seqs[k] = await DB.getSetting('seq-' + k, 0);
   const parts = [`{"app":"all-vistorias","v":1,"exportadoEm":${Date.now()},"seqs":${JSON.stringify(seqs)},"obras":${JSON.stringify(obras)},"vistorias":${JSON.stringify(vs)},"emissoes":${JSON.stringify(ems)},"fotos":[`];
   let first = true;
-  for (const f of await DB.all('fotos')) { if (!vids.has(f.vistoriaId)) continue; const { blob, base, ...rest } = f; parts.push((first ? '' : ',') + JSON.stringify({ ...rest, data: await blobToData(blob), baseData: base ? await blobToData(base) : undefined })); first = false; }
+  for (const f of await DB.all('fotos')) { if (!vids.has(f.vistoriaId)) continue; const { blob, base, orig, ...rest } = f; parts.push((first ? '' : ',') + JSON.stringify({ ...rest, data: await blobToData(blob), baseData: base ? await blobToData(base) : undefined })); first = false; }
   parts.push(']}');
   baixar(new Blob(parts, { type: 'application/json' }), `ALL-Vistorias_backup_${obraId ? 'obra_' : ''}${hoje()}.json`);
 }
