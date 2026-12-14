@@ -1,5 +1,10 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.29 · 14/12/2026
+
+- Amplia as fotos em PDF, usando uma imagem por página e orientação retrato ou paisagem conforme a proporção da foto.
+- Aplica o layout ampliado ao PDF somente de fotos, ao memorial fotográfico e às fotos relacionadas às constatações.
+
 ## 1.0.28 · 14/12/2026
 
 - Adiciona, na guia Emitir, PDF somente de fotos, com uma imagem por página e escolha entre fotos tratadas ou originais preservadas; sem capa, legendas, assinatura, cabeçalho ou rodapé.
