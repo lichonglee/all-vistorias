@@ -143,7 +143,6 @@ const Rep = (() => {
     const out = [];
     let firstPhoto = true, photoCount = 0;
     for (const b of blocks) {
-      if (photoPages && b.t !== 'photos' && b.t !== 'grid' && b.t !== 'pagebreak') { np(); photoPages = false; }
       if (b.t === 'cover') {
         out.push(P([new D.ImageRun({ type: 'png', data: logo.bytes, transformation: { width: Math.round(8.5 * CM), height: Math.round(8.5 * CM * logo.h / logo.w) } })], { align: A.CENTER, before: 600, after: 500 }));
         out.push(P([run(b.title, { size: 52, bold: true, color: DARK })], { align: A.CENTER, after: 80, line: 300 }));
@@ -242,11 +241,8 @@ const Rep = (() => {
     const hex = h => L.rgb(parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255);
     const san = s => String(s ?? '').replace(/[^\n -~ -ÿ–—‘’“”•…€]/g, '?');
     const PW = 595.28, PH = 841.89, ML = 56.7, CW = PW - 2 * ML, TOP = PH - 92, BOT = 64, CM = 28.3465;
-    const pages = []; let page, y, coverPage = null, photoPages = false;
-    const np = (landscape = false) => {
-      page = pdf.addPage(landscape ? [PH, PW] : [PW, PH]); pages.push(page);
-      const size = page.getSize(); y = meta.photosOnly ? size.height - ML : size.height - 92;
-    };
+    const pages = []; let page, y, coverPage = null;
+    const np = () => { page = pdf.addPage([PW, PH]); pages.push(page); y = meta.photosOnly ? PH - ML : TOP; };
     const need = h => { if (y - h < BOT) np(); };
     const wrap = (text, font, size, maxW) => {
       const out = [];
@@ -357,22 +353,20 @@ const Rep = (() => {
         b.rows.forEach((r, ri) => { if (y - rowH(r, widths, 9, 5) < BOT) { np(); dh(); } drawRow(r, widths, { size: 9, pad: 5, fills: ri % 2 ? ['F6F8FC', 'F6F8FC', 'F6F8FC', 'F6F8FC', 'F6F8FC'] : [] }); });
         y -= 8;
       } else if (b.t === 'grid') {
-        const cs = 8.5;
+        const cs = 8.5, mw = CW, mh = 15.5 * CM;
         for (const it of b.items) {
-          np(it.f.w > it.f.h);
-          const size = page.getSize(), mw = size.width - 2 * ML, mh = size.height - 92 - BOT - capH(it, mw, cs) - 12;
-          const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 8;
+          const hh = fit(it.f, mw, mh).h + capH(it, mw, cs) + 10;
+          if (!page || y - hh < BOT) np();
+          const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 16;
         }
-        photoPages = b.items.length > 0;
       } else if (b.t === 'photos') {
-        const cs = 10;
+        const cs = 10, mw = CW, mh = meta.photosOnly ? PH - 2 * ML : 15.5 * CM;
         for (const it of b.items) {
-          np(it.f.w > it.f.h);
-          const size = page.getSize(), mw = size.width - 2 * ML;
-          const mh = size.height - (meta.photosOnly ? 2 * ML : 92 + BOT) - capH(it, mw, cs) - 12;
-          const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 18;
+          const maxH = Math.max(80, mh - capH(it, mw, cs) - 12);
+          const hh = fit(it.f, mw, maxH).h + capH(it, mw, cs) + 10;
+          if (!page || y - hh < (meta.photosOnly ? ML : BOT)) np();
+          const used = await photoBox(it, ML, y, mw, maxH, cs); y -= used + 16;
         }
-        photoPages = b.items.length > 0;
       } else if (b.t === 'sign') {
         need(130); y -= 36; para(`${b.city}, ${b.data}.`, { after: 40 });
         y -= 20; page.drawLine({ start: { x: PW / 2 - 110, y }, end: { x: PW / 2 + 110, y }, thickness: 0.7, color: hex(INK) });

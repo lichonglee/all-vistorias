@@ -1,5 +1,10 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.30 · 14/12/2026
+
+- Ajusta os PDFs para apresentar as fotos ampliadas em sequência, sem forçar uma página para cada imagem; mantém a proporção e quebra a página apenas quando necessário.
+- Aplica o fluxo ao PDF somente de fotos, ao Memorial Fotográfico e às fotos das constatações.
+
 ## 1.0.29 · 14/12/2026
 
 - Amplia as fotos em PDF, usando uma imagem por página e orientação retrato ou paisagem conforme a proporção da foto.
