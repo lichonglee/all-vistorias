@@ -459,7 +459,7 @@ async function vObra(view, id) {
     getPos().then(async p => { if (p) { const x = await DB.get('vistorias', v.id); if (x && !x.gps) { x.gps = p; await DB.put('vistorias', x); if (location.hash.includes(v.id) && tab === 'dados') route(); } } });
   };
 }
-const tipoNome = (t, curto) => ({ tecnico: 'Vistoria técnica', fotografico: curto ? 'Mem. fotográfico' : 'Memorial fotográfico', consolidado: 'Consolidado' }[t] || t);
+const tipoNome = (t, curto) => ({ tecnico: 'Vistoria técnica', fotografico: curto ? 'Mem. fotográfico' : 'Memorial fotográfico', fotos: curto ? 'Somente fotos' : 'PDF somente de fotos', consolidado: 'Consolidado' }[t] || t);
 const stChip = v => v.status === 'emitido' ? '<span class="chip ok">Emitido</span>' : '<span class="chip warn">Rascunho</span>';
 
 /* ---------- VISTORIA ---------- */
@@ -551,7 +551,7 @@ async function vEmitir(tb, v, o, fotos) {
     <div class="card"><b>Memorial de Vistoria Técnica</b> ${last('tecnico') ? `<span class="chip">Rev. ${pad(last('tecnico').rev)}</span>` : ''}<div class="mut small">Identificação, constatações com fotos, quadro-resumo, conclusão e recomendações.</div>
       <div class="row" style="margin-top:10px"><button class="btn grow" data-e="tecnico:docx">Word (.docx)</button><button class="btn grow" data-e="tecnico:pdf">PDF</button></div></div>
     <div class="card"><b>Memorial Fotográfico</b> ${last('fotografico') ? `<span class="chip">Rev. ${pad(last('fotografico').rev)}</span>` : ''}<div class="mut small">Todas as fotos com legenda, data, hora e coordenadas (2 por página).</div>
-      <div class="row" style="margin-top:10px"><button class="btn grow" data-e="fotografico:docx">Word (.docx)</button><button class="btn grow" data-e="fotografico:pdf">PDF</button></div></div>
+      <div class="row" style="margin-top:10px"><button class="btn grow" data-e="fotografico:docx">Word (.docx)</button><button class="btn grow" data-e="fotografico:pdf">PDF</button></div><label>Imagens do PDF somente de fotos</label><select id="pdfFotoOrigem"><option value="tratadas">Fotos tratadas (recortes e marcações salvos)</option><option value="originais">Fotos originais preservadas</option></select><div class="mut small">Quando a vistoria não tiver o arquivo original guardado, será usada a versão registrada.</div><button class="btn sec block" style="margin-top:8px" data-e="fotos:pdf">PDF somente de fotos</button><div class="mut small">Gera uma imagem por página, sem capa, legendas ou assinatura.</div></div>
     <div class="card" style="border-color:var(--a)"><b>Relatório Consolidado</b> ${last('consolidado') ? `<span class="chip">Rev. ${pad(last('consolidado').rev)}</span>` : ''}<div class="mut small">Vistoria técnica e registro fotográfico em um único documento, com uma só capa e um só cabeçalho (numeração RC).</div>
       <div class="row" style="margin-top:10px"><button class="btn grow" data-e="consolidado:docx">Word (.docx)</button><button class="btn grow" data-e="consolidado:pdf">PDF</button></div></div>
     <div class="card"><b>Fotos e vídeos</b><div class="mut small">Baixa fotos e vídeos em arquivo .zip com legendas, data e hora. Os vídeos também aparecem como referências no documento; Word e PDF não incorporam os arquivos de vídeo. Vídeos sem suporte de reprodução ainda podem ser exportados.</div>
@@ -561,12 +561,12 @@ async function vEmitir(tb, v, o, fotos) {
     <h3>Histórico de emissões</h3>${ems.map(e => `<div class="card small"><b>${esc(e.numero)} · Rev. ${pad(e.rev)}</b> <span class="chip mut">${e.formato.toUpperCase()}</span><div class="mut">${tipoNome(e.tipo)} · ${Rep.fTs(e.data)}${e.usuario ? ' · ' + esc(e.usuario) : ''}</div></div>`).join('') || '<div class="mut small">Nenhuma emissão registrada.</div>'}`;
   $('#fq').onchange = () => { $('#fmkw').hidden = $('#fq').value === 'orig'; };
   $('#fzip').onclick = async e => { const b = e.currentTarget; b.disabled = true; const t0 = b.textContent; b.textContent = 'Gerando…'; try { await exportarFotos(v.id, $('#fmk').checked, $('#fq').value === 'orig'); } catch (x) { console.error(x); toast('Erro ao gerar: ' + x.message, 5000); } b.disabled = false; b.textContent = t0; };
-  const nrev = $('#nrev'); if (nrev) nrev.checked = autoRev('tecnico') || autoRev('fotografico') || autoRev('consolidado');
+  const nrev = $('#nrev'); if (nrev) nrev.checked = autoRev('tecnico') || autoRev('fotografico') || autoRev('fotos') || autoRev('consolidado');
   tb.querySelectorAll('[data-e]').forEach(b => b.onclick = async () => {
-    const [tipo, fmt] = b.dataset.e.split(':'); b.disabled = true; const txt = b.textContent; b.textContent = 'Gerando…';
+    const [tipo, fmt] = b.dataset.e.split(':'); const somenteFotos = tipo === 'fotos'; const usarOriginais = somenteFotos && $('#pdfFotoOrigem').value === 'originais'; b.disabled = true; const txt = b.textContent; b.textContent = 'Gerando…';
     try {
-      const snapshot = await revisarRelatorio(v.id, tipo, fmt, $('#off').checked, nrev && nrev.checked);
-      if (snapshot) await emitir(v.id, tipo, fmt, $('#off').checked, nrev && nrev.checked, snapshot);
+      const snapshot = await revisarRelatorio(v.id, somenteFotos ? 'fotografico' : tipo, fmt, $('#off').checked, nrev && nrev.checked);
+      if (snapshot) await emitir(v.id, tipo, fmt, $('#off').checked, nrev && nrev.checked, snapshot, somenteFotos, usarOriginais);
     } catch (e) { console.error(e); toast('Erro ao gerar: ' + e.message, 5000); }
     b.disabled = false; b.textContent = txt;
   });
@@ -642,12 +642,28 @@ async function revisarRelatorio(vid, tipo, fmt, oficial, novaRev) {
     el.tabIndex = -1; el.scrollTop = 0; el.focus({ preventScroll: true });
   });
 }
-async function emitir(vid, tipo, fmt, oficial, novaRev, snapshot) {
+async function emitir(vid, tipo, fmt, oficial, novaRev, snapshot, somenteFotos = false, usarOriginais = false) {
   const v = snapshot ? { ...snapshot.vistoria } : await DB.get('vistorias', vid);
   const o = snapshot ? { ...snapshot.obra } : await DB.get('obras', v.obraId);
   const fotos = snapshot ? snapshot.fotos.map(f => ({ ...f })) : (await DB.by('fotos', 'vistoriaId', vid)).sort(byTs);
   const videos = snapshot ? snapshot.videos.map(x => ({ ...x })) : (await DB.by('videos', 'vistoriaId', vid)).sort(byTs);
-  for (const f of fotos) f.bytes = new Uint8Array(await f.blob.arrayBuffer());
+  if (somenteFotos && usarOriginais) {
+    let semOriginal = 0;
+    for (const f of fotos) {
+      const source = f.orig || f.blob; if (!f.orig) semOriginal++;
+      let bmp; try { bmp = await createImageBitmap(source); } catch { throw new Error('Não foi possível abrir uma das fotos originais neste navegador.'); }
+      f.w = bmp.width; f.h = bmp.height;
+      if (source.type === 'image/jpeg' || source.type === 'image/png') {
+        f.bytes = new Uint8Array(await source.arrayBuffer()); f.pdfImageType = source.type;
+      } else {
+        const canvas = document.createElement('canvas'); canvas.width = bmp.width; canvas.height = bmp.height;
+        canvas.getContext('2d').drawImage(bmp, 0, 0);
+        const jpg = await new Promise((resolve, reject) => canvas.toBlob(x => x ? resolve(x) : reject(new Error('Falha ao preparar uma foto original para o PDF.')), 'image/jpeg', 0.94));
+        f.bytes = new Uint8Array(await jpg.arrayBuffer()); f.pdfImageType = 'image/jpeg';
+      }
+    }
+    if (semOriginal) toast(semOriginal + ' foto(s) sem original guardado: foi usada a versão registrada.', 5000);
+  } else for (const f of fotos) { f.bytes = new Uint8Array(await f.blob.arrayBuffer()); f.pdfImageType = 'image/jpeg'; }
   let rev = 0, numero = null;
   if (oficial) {
     if (!v.seq) { v.ano = new Date().getFullYear(); v.seq = await DB.nextSeq(v.ano); const x = await DB.get('vistorias', vid); x.ano = v.ano; x.seq = v.seq; await DB.put('vistorias', x); }
@@ -656,10 +672,11 @@ async function emitir(vid, tipo, fmt, oficial, novaRev, snapshot) {
     if (ant.length) rev = Math.max(...ant.map(e => e.rev)) + (novaRev ? 1 : 0);
   }
   const ctx = { settings: snapshot?.settings || S, obra: o, vistoria: v, fotos, videos, numero, rev, draft: !oficial };
-  const model = tipo === 'tecnico' ? Rep.buildTecnico(ctx) : tipo === 'consolidado' ? Rep.buildConsolidado(ctx) : Rep.buildFotografico(ctx);
+  const model = tipo === 'tecnico' ? Rep.buildTecnico(ctx) : tipo === 'consolidado' ? Rep.buildConsolidado(ctx) : Rep.buildFotografico(ctx, somenteFotos);
   const blob = fmt === 'docx' ? await Rep.toDocx(model, S, logo) : await Rep.toPdf(model, S, logo);
-  const pref = { tecnico: 'VT', fotografico: 'MF', consolidado: 'RC' }[tipo];
-  const nome = oficial ? `${pref}-${pad(v.seq, 3)}-${v.ano}_Rev${pad(rev)}_${slug(o.nome)}_${slug(v.local)}.${fmt}` : `RASCUNHO_${pref}_${slug(o.nome)}_${slug(v.local)}.${fmt}`;
+  const pref = { tecnico: 'VT', fotografico: 'MF', fotos: 'PF', consolidado: 'RC' }[tipo];
+  const tipoArquivo = somenteFotos ? 'FOTOS' + (usarOriginais ? '_ORIGINAIS' : '') : pref;
+  const nome = oficial ? `${tipoArquivo}-${pad(v.seq, 3)}-${v.ano}_Rev${pad(rev)}_${slug(o.nome)}_${slug(v.local)}.${fmt}` : `RASCUNHO_${tipoArquivo}_${slug(o.nome)}_${slug(v.local)}.${fmt}`;
   if (oficial) {
     await DB.put('emissoes', { id: DB.uid(), vistoriaId: v.id, obraId: o.id, tipo, formato: fmt, numero: model.meta.numero, rev, data: Date.now(), arquivo: nome, usuario: S.usuario || '' });
     const x = await DB.get('vistorias', vid); if (x.status !== 'emitido') { x.status = 'emitido'; await DB.put('vistorias', x); }
@@ -783,7 +800,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.27 · 14/12/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.28 · 14/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };

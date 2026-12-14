@@ -1,5 +1,10 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.28 · 14/12/2026
+
+- Adiciona, na guia Emitir, PDF somente de fotos, com uma imagem por página e escolha entre fotos tratadas ou originais preservadas; sem capa, legendas, assinatura, cabeçalho ou rodapé.
+- Mantém revisão das mídias antes da geração e respeita emissão oficial ou rascunho.
+
 ## 1.0.27 · 14/12/2026
 
 - Capturar ou importar vídeos de até 40 MB por arquivo e 100 MB por vistoria, com reprodução e descrição.
