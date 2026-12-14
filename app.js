@@ -40,8 +40,11 @@ const DEFAULTS = {
   usuario: '', carimbo: true, maxpx: 1600, pinHash: ''
 };
 let S = null, logo = null, token = 0, tab = 'dados';
-const urls = {};
+const urls = {}, videoUrls = {};
+const VIDEO_MAX_FILE = 40 * 1024 * 1024, VIDEO_MAX_VISIT = 100 * 1024 * 1024;
+let videoTarget = null;
 const urlOf = f => urls[f.id] || (urls[f.id] = URL.createObjectURL(f.blob));
+const videoUrlOf = f => videoUrls[f.id] || (videoUrls[f.id] = URL.createObjectURL(f.blob));
 const byTs = (a, b) => a.ts - b.ts;
 
 /* ---------- utilidades de interface ---------- */
@@ -113,24 +116,98 @@ async function processImage(file, ts, pos, v) {
   const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.84));
   return { blob, w, h, stampLines };
 }
+async function ensureStorage(bytes) {
+  if (!navigator.storage?.estimate) return;
+  const q = await navigator.storage.estimate();
+  if (q.quota && q.usage != null && bytes > Math.max(0, q.quota - q.usage) * .9) {
+    throw new Error('Espaço insuficiente no aparelho. Libere espaço antes de adicionar mídia.');
+  }
+}
 async function addPhotos(files, kind) {
   const v = await DB.get('vistorias', cap.vid); if (!v) return;
-  const pos = await cap.pos; let last = null;
+  const pos = await cap.pos;
   if (kind === 'cam' && !pos) toast('Sem GPS: a foto foi salva sem coordenadas. Verifique a permissão de localização.', 4200);
-  for (const file of files) {
-    const lm = file.lastModified, now = Date.now();
-    const ts = kind === 'cam' ? (lm && Math.abs(now - lm) < 15 * 60000 ? lm : now) : (lm || now);
-    const { blob, w, h, stampLines } = await processImage(file, ts, pos, v);
-    last = { id: DB.uid(), vistoriaId: v.id, blob, ts, lat: pos?.lat ?? null, lon: pos?.lon ?? null, acc: pos?.acc ?? null, descricao: '', origem: kind === 'cam' ? 'camera' : 'galeria', w, h, stampLines };
-    if (S.guardaOrig !== false) last.orig = file.slice(0, file.size, file.type || 'image/jpeg');
-    await DB.put('fotos', last);
+  try {
+    const rows = [];
+    for (const file of files) {
+      const lm = file.lastModified, now = Date.now();
+      const ts = kind === 'cam' ? (lm && Math.abs(now - lm) < 15 * 60000 ? lm : now) : (lm || now);
+      const { blob, w, h, stampLines } = await processImage(file, ts, pos, v);
+      const row = { id: DB.uid(), vistoriaId: v.id, blob, ts, lat: pos?.lat ?? null, lon: pos?.lon ?? null, acc: pos?.acc ?? null, descricao: '', origem: kind === 'cam' ? 'camera' : 'galeria', w, h, stampLines };
+      if (S.guardaOrig !== false) row.orig = file.slice(0, file.size, file.type || 'image/jpeg');
+      rows.push(row);
+    }
+    if (!rows.length) return;
+    await ensureStorage(rows.reduce((n, f) => n + f.blob.size + (f.orig?.size || 0), 0));
+    await DB.putBatch(rows.map(value => ({ store: 'fotos', value })));
+    const x = await DB.get('vistorias', v.id); x.nFotos = (await DB.by('fotos', 'vistoriaId', v.id)).length; await touchV(x);
+    const last = rows.at(-1);
+    toast(rows.length > 1 ? `${rows.length} fotos adicionadas` : 'Foto registrada');
+    await route();
+    if (rows.length === 1 && kind === 'cam') photoSheet(last.id, true);
+  } catch (err) {
+    console.error(err);
+    const message = err?.name === 'QuotaExceededError' ? 'Sem espaço suficiente. Nenhuma foto deste lote foi salva; libere espaço e tente novamente.' : 'Não foi possível adicionar as fotos: ' + err.message;
+    toast(message, 6000);
   }
-  { const x = await DB.get('vistorias', v.id); x.nFotos = (await DB.by('fotos', 'vistoriaId', v.id)).length; await touchV(x); }
-  if (last) { toast(files.length > 1 ? `${files.length} fotos adicionadas` : 'Foto registrada'); await route(); if (files.length === 1 && kind === 'cam') photoSheet(last.id, true); }
 }
-$('#camIn').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addPhotos(f, 'cam'); });
-$('#galIn').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addPhotos(f, 'gal'); });
-
+async function addVideos(files, kind) {
+  const vid = videoTarget;
+  if (!vid) return;
+  const v = await DB.get('vistorias', vid); if (!v) return;
+  const chosen = [...files].filter(Boolean);
+  if (!chosen.length) return;
+  const allowed = /\.(mp4|m4v|mov|webm|ogv|ogg|3gp|3gpp)$/i;
+  for (const file of chosen) {
+    if (!(file.type || '').startsWith('video/') && !allowed.test(file.name || '')) throw new Error('Selecione arquivos de vídeo compatíveis (MP4, MOV ou WebM).');
+    if (file.size > VIDEO_MAX_FILE) throw new Error('Cada vídeo deve ter até 40 MB para manter o armazenamento e o backup utilizáveis.');
+  }
+  const existentes = await DB.by('videos', 'vistoriaId', vid);
+  const soma = existentes.reduce((n, x) => n + (x.size || x.blob?.size || 0), 0) + chosen.reduce((n, x) => n + x.size, 0);
+  if (soma > VIDEO_MAX_VISIT) throw new Error('O limite de vídeos por vistoria é 100 MB. Exporte ou remova vídeos antes de adicionar outros.');
+  const bytes = chosen.reduce((n, x) => n + x.size, 0);
+  await ensureStorage(bytes);
+  const now = Date.now();
+  const rows = chosen.map(file => {
+    const ext = (file.name.match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'mp4').toLowerCase();
+    const type = file.type || (ext === 'webm' ? 'video/webm' : ext === 'mov' ? 'video/quicktime' : 'video/mp4');
+    const blob = file.slice(0, file.size, type);
+    return { id: DB.uid(), vistoriaId: vid, blob, ts: file.lastModified || now, descricao: '', origem: kind, nome: file.name || 'video.' + ext, tipo: type, ext, size: file.size };
+  });
+  try {
+    await DB.putBatch(rows.map(value => ({ store: 'videos', value })));
+  } catch (err) {
+    if (err?.name === 'QuotaExceededError') throw new Error('O armazenamento do aparelho ficou sem espaço. Nenhum vídeo foi salvo; libere espaço e tente de novo.');
+    throw err;
+  }
+  const atual = await DB.get('vistorias', vid);
+  if (atual) { atual.nVideos = (await DB.by('videos', 'vistoriaId', vid)).length; await touchV(atual); }
+  toast(chosen.length === 1 ? 'Vídeo adicionado' : chosen.length + ' vídeos adicionados');
+  await route();
+}
+function startVideoCapture(vid, kind) {
+  videoTarget = vid;
+  (kind === 'camera' ? $('#vidCamIn') : $('#vidGalIn')).click();
+}
+async function videoSheet(id) {
+  const f = await DB.get('videos', id); if (!f) return;
+  const url = videoUrlOf(f);
+  const el = modal(`<h2>Vídeo</h2><video id="vplay" class="media-video" controls playsinline preload="metadata" aria-label="Reproduzir vídeo"></video>
+    <div id="verr" class="media-error" hidden>Este formato não pode ser reproduzido neste navegador. O arquivo continua salvo sem conversão.</div>
+    <div class="mut small">${esc(f.nome)} · ${Rep.fTs(f.ts)} · ${((f.size || f.blob.size) / 1048576).toFixed(1)} MB</div>
+    <label>Descrição do vídeo</label><textarea id="vd" rows="3" placeholder="Descreva o trecho registrado">${esc(f.descricao)}</textarea>
+    <div class="row wrap"><button class="btn grow" id="vs">Salvar descrição</button><button class="btn bad sm" id="vdel">Excluir vídeo</button><button class="btn ghost sm" id="vc">Fechar</button></div>`);
+  const player = el.querySelector('#vplay'); player.src = url;
+  player.onerror = () => { el.querySelector('#verr').hidden = false; };
+  el.querySelector('#vs').onclick = async () => { f.descricao = el.querySelector('#vd').value.trim(); await DB.put('videos', f); const v = await DB.get('vistorias', f.vistoriaId); if (v) await touchV(v); closeModal(); await route(); };
+  el.querySelector('#vdel').onclick = async () => {
+    if (!await confirmar('Excluir este vídeo?')) return;
+    await DB.del('videos', f.id); if (videoUrls[f.id]) URL.revokeObjectURL(videoUrls[f.id]); delete videoUrls[f.id];
+    const v = await DB.get('vistorias', f.vistoriaId); if (v) { v.nVideos = Math.max(0, (v.nVideos || 1) - 1); await touchV(v); }
+    closeModal(); await route();
+  };
+  el.querySelector('#vc').onclick = closeModal;
+}
 async function photoSheet(id, fromCam) {
   const f = await DB.get('fotos', id); if (!f) return;
   const all = (await DB.by('fotos', 'vistoriaId', f.vistoriaId)).sort(byTs); const n = all.findIndex(x => x.id === id) + 1;
@@ -389,8 +466,9 @@ const stChip = v => v.status === 'emitido' ? '<span class="chip ok">Emitido</spa
 async function vVistoria(view, id) {
   const v = await DB.get('vistorias', id); if (!v) return location.hash = '#/';
   const o = await DB.get('obras', v.obraId); const fotos = (await DB.by('fotos', 'vistoriaId', id)).sort(byTs);
+  const videos = (await DB.by('videos', 'vistoriaId', id)).sort(byTs);
   setTitle(v.local || 'Nova vistoria', '#/obra/' + o.id); setNav('obras');
-  const TABS = [['dados', 'Dados'], ['fotos', `Fotos (${fotos.length})`], ['const', `Constatações (${(v.constatacoes || []).length})`], ['concl', 'Conclusão'], ['emitir', 'Emitir']];
+  const TABS = [['dados', 'Dados'], ['fotos', `Fotos e vídeos (${fotos.length + videos.length})`], ['const', `Constatações (${(v.constatacoes || []).length})`], ['concl', 'Conclusão'], ['emitir', 'Emitir']];
   view.innerHTML = `<div class="seg">${TABS.map(([k, t]) => `<button data-t="${k}" class="${tab === k ? 'on' : ''}">${t}</button>`).join('')}</div><div id="tb"></div>`;
   view.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; route(); });
   const tb = $('#tb'); const save = (p, val) => patchV(v.id, p, val);
@@ -410,12 +488,18 @@ async function vVistoria(view, id) {
     $('#dv').onclick = async () => { if (await confirmar('Excluir esta vistoria e suas fotos?')) { await DB.delVistoria(v.id); location.hash = '#/obra/' + o.id; } };
   }
   if (tab === 'fotos') {
-    tb.innerHTML = `<div class="row"><button class="btn grow" id="cam">📷 Tirar foto</button><button class="btn sec grow" id="gal">🖼 Da galeria</button></div>
-      <p class="mut small">Cada foto recebe data, hora e coordenadas GPS do momento do registro${S.carimbo ? ', também gravadas na própria imagem' : ''}. Permita a localização quando o aparelho pedir.</p>
-      <div class="photos">${fotos.map((f, i) => `<div class="ph" data-p="${f.id}"><img src="${urlOf(f)}" loading="lazy"><b>${pad(i + 1)}</b><span class="gps">${f.lat != null ? '📍' : '—'}</span></div>`).join('')}</div>
-      ${fotos.length ? '' : '<div class="empty">Nenhuma foto ainda.</div>'}`;
+    tb.innerHTML = `<div class="row wrap"><button class="btn grow" id="cam">📷 Tirar foto</button><button class="btn sec grow" id="gal">🖼 Da galeria</button></div>
+      <p class="mut small">Cada foto recebe data, hora e coordenadas GPS do momento do registro${S.carimbo ? ', também gravadas na própria imagem' : ''}. Vídeos não recebem carimbo nem localização. Permita a localização quando o aparelho pedir.</p>
+      <div class="photos">${fotos.map((f, i) => `<div class="ph" data-p="${f.id}"><img src="${urlOf(f)}" loading="lazy" alt="Foto ${i + 1}"><b>${pad(i + 1)}</b><span class="gps">${f.lat != null ? '📍' : '—'}</span></div>`).join('')}</div>
+      ${fotos.length ? '' : '<div class="empty">Nenhuma foto ainda.</div>'}
+      <hr><h3>Vídeos (${videos.length})</h3><p class="mut small">Adicione vídeos curtos de até 40 MB cada e 100 MB por vistoria. Os arquivos ficam neste aparelho e entram no backup; formatos sem suporte de reprodução continuam armazenados para exportação.</p>
+      <div class="row wrap"><button class="btn grow" id="vcam">🎥 Gravar vídeo</button><button class="btn sec grow" id="vgal">📁 Escolher vídeo</button></div>
+      <div class="media-list">${videos.map((x, i) => `<div class="card media-card"><video class="media-video" src="${videoUrlOf(x)}" controls playsinline preload="metadata" aria-label="Vídeo ${i + 1}: ${esc(x.nome)}"></video><b>${esc(x.nome)}</b><div class="mut small">${Rep.fTs(x.ts)} · ${((x.size || x.blob.size) / 1048576).toFixed(1)} MB · ${esc(x.descricao || 'Sem descrição')}</div><button class="btn sec sm" data-v="${x.id}" style="margin-top:8px">Descrição e opções</button></div>`).join('')}</div>
+      ${videos.length ? '' : '<div class="empty">Nenhum vídeo registrado.</div>'}`;
     $('#cam').onclick = () => startCapture(v.id, 'cam'); $('#gal').onclick = () => startCapture(v.id, 'gal');
+    $('#vcam').onclick = () => startVideoCapture(v.id, 'camera'); $('#vgal').onclick = () => startVideoCapture(v.id, 'gallery');
     tb.querySelectorAll('[data-p]').forEach(p => p.onclick = () => photoSheet(p.dataset.p, false));
+    tb.querySelectorAll('[data-v]').forEach(b => b.onclick = () => videoSheet(b.dataset.v));
   }
   if (tab === 'const') {
     const C = v.constatacoes || [];
@@ -451,6 +535,7 @@ function constSheet(v, fotos, c) {
 
 /* ---------- EMISSÃO ---------- */
 async function vEmitir(tb, v, o, fotos) {
+  const videos = (await DB.by('videos', 'vistoriaId', v.id)).sort(byTs);
   const ems = (await DB.by('emissoes', 'vistoriaId', v.id)).sort((a, b) => b.data - a.data);
   const semDesc = fotos.filter(f => !f.descricao).length;
   const chk = [];
@@ -469,23 +554,99 @@ async function vEmitir(tb, v, o, fotos) {
       <div class="row" style="margin-top:10px"><button class="btn grow" data-e="fotografico:docx">Word (.docx)</button><button class="btn grow" data-e="fotografico:pdf">PDF</button></div></div>
     <div class="card" style="border-color:var(--a)"><b>Relatório Consolidado</b> ${last('consolidado') ? `<span class="chip">Rev. ${pad(last('consolidado').rev)}</span>` : ''}<div class="mut small">Vistoria técnica e registro fotográfico em um único documento, com uma só capa e um só cabeçalho (numeração RC).</div>
       <div class="row" style="margin-top:10px"><button class="btn grow" data-e="consolidado:docx">Word (.docx)</button><button class="btn grow" data-e="consolidado:pdf">PDF</button></div></div>
-    <div class="card"><b>Somente fotos</b><div class="mut small">Baixa as fotos em arquivo .zip (JPG numeradas, com data/hora/GPS gravados) e um arquivo legendas.txt. Não gera relatório nem registro no painel.</div>
-      <label>Qualidade</label><select id="fq"><option value="rel">Das fotos do relatório (com carimbo e marcações)</option><option value="orig">Original da câmera (resolução e arquivo sem alterações)</option></select>
+    <div class="card"><b>Fotos e vídeos</b><div class="mut small">Baixa fotos e vídeos em arquivo .zip com legendas, data e hora. Os vídeos também aparecem como referências no documento; Word e PDF não incorporam os arquivos de vídeo. Vídeos sem suporte de reprodução ainda podem ser exportados.</div>
+      <label>Qualidade das fotos</label><select id="fq"><option value="rel">Fotos do relatório (com carimbo e marcações)</option><option value="orig">Originais preservados da câmera</option></select>
       <div class="sw" id="fmkw"><input type="checkbox" id="fmk" checked><label for="fmk">Incluir setas, formas e números (marcações)</label></div>
-      <div class="row" style="margin-top:6px"><button class="btn grow" id="fzip">Baixar fotos (.zip)</button></div></div>
+      <div class="row" style="margin-top:6px"><button class="btn grow" id="fzip">Baixar mídias (.zip)</button></div></div>
     <h3>Histórico de emissões</h3>${ems.map(e => `<div class="card small"><b>${esc(e.numero)} · Rev. ${pad(e.rev)}</b> <span class="chip mut">${e.formato.toUpperCase()}</span><div class="mut">${tipoNome(e.tipo)} · ${Rep.fTs(e.data)}${e.usuario ? ' · ' + esc(e.usuario) : ''}</div></div>`).join('') || '<div class="mut small">Nenhuma emissão registrada.</div>'}`;
   $('#fq').onchange = () => { $('#fmkw').hidden = $('#fq').value === 'orig'; };
   $('#fzip').onclick = async e => { const b = e.currentTarget; b.disabled = true; const t0 = b.textContent; b.textContent = 'Gerando…'; try { await exportarFotos(v.id, $('#fmk').checked, $('#fq').value === 'orig'); } catch (x) { console.error(x); toast('Erro ao gerar: ' + x.message, 5000); } b.disabled = false; b.textContent = t0; };
   const nrev = $('#nrev'); if (nrev) nrev.checked = autoRev('tecnico') || autoRev('fotografico') || autoRev('consolidado');
   tb.querySelectorAll('[data-e]').forEach(b => b.onclick = async () => {
     const [tipo, fmt] = b.dataset.e.split(':'); b.disabled = true; const txt = b.textContent; b.textContent = 'Gerando…';
-    try { await emitir(v.id, tipo, fmt, $('#off').checked, nrev && nrev.checked); } catch (e) { console.error(e); toast('Erro ao gerar: ' + e.message, 5000); }
+    try {
+      const snapshot = await revisarRelatorio(v.id, tipo, fmt, $('#off').checked, nrev && nrev.checked);
+      if (snapshot) await emitir(v.id, tipo, fmt, $('#off').checked, nrev && nrev.checked, snapshot);
+    } catch (e) { console.error(e); toast('Erro ao gerar: ' + e.message, 5000); }
     b.disabled = false; b.textContent = txt;
   });
 }
-async function emitir(vid, tipo, fmt, oficial, novaRev) {
+async function revisarRelatorio(vid, tipo, fmt, oficial, novaRev) {
   const v = await DB.get('vistorias', vid), o = await DB.get('obras', v.obraId);
   const fotos = (await DB.by('fotos', 'vistoriaId', vid)).sort(byTs);
+  const videos = (await DB.by('videos', 'vistoriaId', vid)).sort(byTs);
+  const snapshot = {
+    vistoria: { ...v }, obra: { ...o },
+    fotos: fotos.map(f => ({ ...f })),
+    videos: videos.map(x => ({ ...x })),
+    settings: { ...S, empresa: { ...S.empresa }, rt: { ...S.rt } },
+  };
+  const fotoUrls = fotos.map(f => URL.createObjectURL(f.orig || f.blob));
+  const videoPreviewUrls = videos.map(x => URL.createObjectURL(x.blob));
+  const nomeTipo = tipoNome(tipo);
+  const acaoConfirmacao = oficial ? `Confirmar emissão oficial${novaRev ? ' como nova revisão' : ''} e gerar ${fmt.toUpperCase()}` : `Confirmar revisão e gerar rascunho ${fmt.toUpperCase()}`;
+  const fotoCaption = f => `${f.descricao || 'Sem descrição'} · ${Rep.fTs(f.ts)} · ${Rep.fLoc(f)}`;
+  return new Promise(resolve => {
+    let index = 0, ended = false;
+    const release = () => { fotoUrls.forEach(URL.revokeObjectURL); videoPreviewUrls.forEach(URL.revokeObjectURL); document.removeEventListener('keydown', keys); };
+    const done = value => {
+      if (ended) return;
+      ended = true; release();
+      const m = $('#modal'); m._close = null; closeModal(); resolve(value);
+    };
+    const html = `<h2>Revisar mídias do relatório</h2>
+      <p class="mut small">Revise as imagens originais e os vídeos antes de continuar. As fotos do documento mantêm os recortes e marcações salvos. ${oficial ? 'A confirmação registrará uma emissão oficial no Painel.' : 'O documento será gerado como rascunho, sem registro no Painel.'}</p>
+      <section aria-label="Carrossel de fotos originais">
+        <h3>Fotos originais (${fotos.length})</h3>
+        ${fotos.length ? '<img id="review-image" class="carousel-image" alt="Foto original da vistoria">' : '<div class="empty">Nenhuma foto para revisar.</div>'}
+        <div id="review-image-error" class="media-error" hidden>Não foi possível exibir esta imagem neste navegador.</div>
+        <p id="review-caption" class="mut small" aria-live="polite"></p>
+        ${fotos.length ? '<div class="carousel-controls"><button class="btn sec" id="review-prev" aria-label="Foto anterior">‹ Anterior</button><span id="review-position" class="carousel-position" aria-live="polite"></span><button class="btn sec" id="review-next" aria-label="Próxima foto">Próxima ›</button></div>' : ''}
+      </section>
+      <section><h3>Vídeos associados (${videos.length})</h3>
+        ${videos.length ? '<div class="preview-videos">' + videos.map((x, i) => `<article class="card"><video class="preview-video" data-review-video="${i}" controls playsinline preload="metadata" aria-label="Prévia do vídeo ${i + 1}: ${esc(x.nome)}"></video><div class="mut small">${esc(x.nome)} · ${Rep.fTs(x.ts)} · ${((x.size || x.blob.size) / 1048576).toFixed(1)} MB<br>${esc(x.descricao || 'Sem descrição')}</div><div class="media-error" data-review-video-error="${i}" hidden>Este formato não pode ser reproduzido aqui; o arquivo será preservado no pacote de mídias.</div></article>`).join('') + '</div>' : '<div class="empty">Nenhum vídeo associado.</div>'}
+      </section>
+      <div class="warnbox small">Fechar cancela a geração. A prévia usa fotos originais preservadas e vídeos associados; quando um original não foi guardado, isso será indicado. Os vídeos são listados no relatório e seguem como arquivos no ZIP de mídias.</div>
+      <div class="row wrap"><button class="btn grow" id="review-confirm">${esc(acaoConfirmacao)}</button><button class="btn sec grow" id="review-cancel">Voltar sem gerar</button></div>`;
+    const el = modal(html, () => { if (!ended) { ended = true; release(); resolve(null); } });
+    const show = () => {
+      if (!fotos.length) return;
+      const f = fotos[index], image = el.querySelector('#review-image');
+      image.src = fotoUrls[index];
+      image.alt = `Foto original ${index + 1} de ${fotos.length}`;
+      el.querySelector('#review-position').textContent = `Foto ${index + 1} de ${fotos.length}`;
+      el.querySelector('#review-caption').textContent = (f.orig ? 'Original da câmera para conferência; o relatório usa a versão tratada. ' : 'Original não guardado — exibindo a versão registrada. ') + fotoCaption(f);
+      el.querySelector('#review-image-error').hidden = true;
+      image.onerror = () => { el.querySelector('#review-image-error').hidden = false; };
+      el.querySelector('#review-prev').disabled = index === 0;
+      el.querySelector('#review-next').disabled = index === fotos.length - 1;
+    };
+    if (fotos.length) {
+      el.querySelector('#review-prev').onclick = () => { if (index > 0) { index--; show(); } };
+      el.querySelector('#review-next').onclick = () => { if (index < fotos.length - 1) { index++; show(); } };
+      show();
+    }
+    videos.forEach((x, i) => {
+      const player = el.querySelector(`[data-review-video="${i}"]`);
+      player.src = videoPreviewUrls[i];
+      player.onerror = () => { el.querySelector(`[data-review-video-error="${i}"]`).hidden = false; };
+    });
+    const keys = e => {
+      if (e.key === 'Escape') { e.preventDefault(); done(null); }
+      if (e.key === 'ArrowLeft' && index > 0) { index--; show(); }
+      if (e.key === 'ArrowRight' && index < fotos.length - 1) { index++; show(); }
+    };
+    document.addEventListener('keydown', keys);
+    el.querySelector('#review-confirm').onclick = () => done(snapshot);
+    el.querySelector('#review-cancel').onclick = () => done(null);
+    el.tabIndex = -1; el.scrollTop = 0; el.focus({ preventScroll: true });
+  });
+}
+async function emitir(vid, tipo, fmt, oficial, novaRev, snapshot) {
+  const v = snapshot ? { ...snapshot.vistoria } : await DB.get('vistorias', vid);
+  const o = snapshot ? { ...snapshot.obra } : await DB.get('obras', v.obraId);
+  const fotos = snapshot ? snapshot.fotos.map(f => ({ ...f })) : (await DB.by('fotos', 'vistoriaId', vid)).sort(byTs);
+  const videos = snapshot ? snapshot.videos.map(x => ({ ...x })) : (await DB.by('videos', 'vistoriaId', vid)).sort(byTs);
   for (const f of fotos) f.bytes = new Uint8Array(await f.blob.arrayBuffer());
   let rev = 0, numero = null;
   if (oficial) {
@@ -494,7 +655,7 @@ async function emitir(vid, tipo, fmt, oficial, novaRev) {
     const ant = (await DB.by('emissoes', 'vistoriaId', vid)).filter(e => e.tipo === tipo);
     if (ant.length) rev = Math.max(...ant.map(e => e.rev)) + (novaRev ? 1 : 0);
   }
-  const ctx = { settings: S, obra: o, vistoria: v, fotos, numero, rev, draft: !oficial };
+  const ctx = { settings: snapshot?.settings || S, obra: o, vistoria: v, fotos, videos, numero, rev, draft: !oficial };
   const model = tipo === 'tecnico' ? Rep.buildTecnico(ctx) : tipo === 'consolidado' ? Rep.buildConsolidado(ctx) : Rep.buildFotografico(ctx);
   const blob = fmt === 'docx' ? await Rep.toDocx(model, S, logo) : await Rep.toPdf(model, S, logo);
   const pref = { tecnico: 'VT', fotografico: 'MF', consolidado: 'RC' }[tipo];
@@ -520,6 +681,8 @@ async function compartilhar(blob, nome) {
 const CRCT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 const crc32 = u => { let c = 0xFFFFFFFF; for (let i = 0; i < u.length; i++) c = CRCT[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
 function zipStore(files) {
+  const total = files.reduce((n, f) => n + (f.data?.length || 0), 0);
+  if (files.length > 65535 || total > 250 * 1024 * 1024) throw new Error('O pacote de mídias excede o limite seguro de 250 MB. Exporte menos arquivos por vez.');
   const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
   const d = new Date(), dt = ((d.getFullYear() - 1980) << 9 | (d.getMonth() + 1) << 5 | d.getDate()), tm = (d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1);
   for (const f of files) {
@@ -533,30 +696,41 @@ function zipStore(files) {
   const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, cs, true); end.setUint32(16, off, true);
   return new Blob([...parts, ...cen, end.buffer], { type: 'application/zip' });
 }
+const extOf = (blob, fallback) => {
+  const types = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif',
+    'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/ogg': 'ogv', 'video/3gpp': '3gp' };
+  return types[blob?.type] || fallback || 'bin';
+};
 async function exportarFotos(vid, comMarcas, original) {
   const v = await DB.get('vistorias', vid), o = await DB.get('obras', v.obraId);
   const fotos = (await DB.by('fotos', 'vistoriaId', vid)).sort(byTs);
-  if (!fotos.length) return toast('Nenhuma foto registrada nesta vistoria.', 3500);
+  const videos = (await DB.by('videos', 'vistoriaId', vid)).sort(byTs);
+  if (!fotos.length && !videos.length) return toast('Nenhuma foto ou vídeo registrado nesta vistoria.', 3500);
   let semOrig = 0; const files = [], txt = [`${o.nome} – ${v.local || ''}`, ''];
+  const projected = fotos.reduce((n, f) => n + (original && f.orig ? f.orig.size : (!comMarcas && f.base ? f.base.size : f.blob.size)), 0) + videos.reduce((n, x) => n + (x.size || x.blob.size), 0);
+  if (projected > 250 * 1024 * 1024) throw new Error('O pacote ultrapassa 250 MB. Exporte menos arquivos por vez.');
   for (let i = 0; i < fotos.length; i++) {
-    const f = fotos[i], n = pad(i + 1), temOrig = original && f.orig, blob = temOrig ? f.orig : (!comMarcas && f.base) ? f.base : f.blob;
+    const f = fotos[i], n = pad(i + 1), temOrig = original && f.orig;
+    const blob = temOrig ? f.orig : (!comMarcas && f.base) ? f.base : f.blob;
     if (original && !f.orig) semOrig++;
-    files.push({ name: `Foto-${n}${temOrig ? '_original' : ''}.jpg`, data: new Uint8Array(await blob.arrayBuffer()) });
+    files.push({ name: `Foto-${n}${temOrig ? '_original' : ''}.${extOf(blob, 'jpg')}`, data: new Uint8Array(await blob.arrayBuffer()) });
     const nt = (comMarcas && !original) ? (f.notas || []).filter(x => x.txt).map(x => `   (${x.n}) ${x.txt}`) : [];
     txt.push(`Foto ${n} – ${f.descricao || 'Sem descrição'}`, `   ${Rep.fTs(f.ts)} · ${Rep.fLoc(f)}`, ...nt, '');
   }
-  if (semOrig) toast(`${semOrig} foto(s) sem original guardado: foram exportadas na versão do relatório.`, 5000);
+  for (let i = 0; i < videos.length; i++) {
+    const x = videos[i], ext = /^[a-z0-9]{2,5}$/i.test(x.ext || '') ? x.ext.toLowerCase() : extOf(x.blob, 'mp4');
+    files.push({ name: `Video-${pad(i + 1)}-${slug(x.nome.replace(/\.[^.]+$/, ''))}.${ext}`, data: new Uint8Array(await x.blob.arrayBuffer()) });
+    txt.push(`Vídeo ${pad(i + 1)} – ${x.descricao || x.nome || 'Sem descrição'}`, `   ${Rep.fTs(x.ts)} · ${((x.size || x.blob.size) / 1048576).toFixed(1)} MB · ${x.tipo || x.blob.type || 'tipo não informado'}`, '');
+  }
+  if (semOrig) toast(`${semOrig} foto(s) sem original guardado: foram exportadas na versão registrada.`, 5000);
   files.push({ name: 'legendas.txt', data: new TextEncoder().encode('﻿' + txt.join('\r\n')) });
-  const blob = zipStore(files), nome = `FOTOS_${slug(o.nome)}_${slug(v.local)}.zip`;
-  const el = modal(`<h2>Fotos prontas</h2><div class="card small"><b>${esc(nome)}</b><div class="mut">${fotos.length} foto(s) · ${(blob.size / 1048576).toFixed(1)} MB</div></div>
+  const blob = zipStore(files), nome = `MIDIAS_${slug(o.nome)}_${slug(v.local)}.zip`;
+  const el = modal(`<h2>Mídias prontas</h2><div class="card small"><b>${esc(nome)}</b><div class="mut">${fotos.length} foto(s), ${videos.length} vídeo(s) · ${(blob.size / 1048576).toFixed(1)} MB</div></div>
     <div class="row wrap"><button class="btn grow" id="dl">Baixar</button><button class="btn sec grow" id="sh">Compartilhar</button></div><button class="btn ghost block" id="cl" style="margin-top:10px">Fechar</button>`);
   el.querySelector('#dl').onclick = () => baixar(blob, nome);
   el.querySelector('#sh').onclick = () => compartilhar(blob, nome);
   el.querySelector('#cl').onclick = closeModal;
 }
-
-/* ---------- PAINEL ADMINISTRATIVO ---------- */
-const filtro = { obra: '', status: '', q: '', de: '', ate: '', grupo: 'obra' };
 async function sha(s) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
 async function vPainel(view) {
   setTitle('Painel administrativo', ''); setNav('painel');
@@ -602,14 +776,14 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Responsável técnico (assinatura)</h3>${fld('Nome', 'rt.nome', S)}<div class="grid2">${fld('Título', 'rt.titulo', S, { ph: 'Ex.: Engenheiro Civil' })}${fld('CREA', 'rt.crea', S, { ph: 'Ex.: 12345/D-DF' })}</div></div>
     <div class="card"><h3 style="margin-top:0">Vistoriador (este aparelho)</h3>${fld('Seu nome (aparece no registro de emissões)', 'usuario', S)}
       <div class="sw"><input type="checkbox" data-f="carimbo" id="st" ${S.carimbo ? 'checked' : ''}><label for="st">Gravar data, hora e GPS na própria imagem</label></div>
-      <div class="sw"><input type="checkbox" data-f="guardaOrig" id="go" ${S.guardaOrig !== false ? 'checked' : ''}><label for="go">Guardar também a foto original da câmera (ocupa mais espaço)</label></div>
+      <div class="sw"><input type="checkbox" data-f="guardaOrig" id="go" ${S.guardaOrig !== false ? 'checked' : ''}><label for="go">Guardar também a foto original da câmera (ocupa mais espaço e permite revisá-la antes do relatório)</label></div>
       <label>Tamanho máximo das fotos</label><select data-f="maxpx"><option value="1280" ${S.maxpx == 1280 ? 'selected' : ''}>Leve (1280 px)</option><option value="1600" ${S.maxpx == 1600 ? 'selected' : ''}>Padrão (1600 px)</option><option value="2400" ${S.maxpx == 2400 ? 'selected' : ''}>Alta (2400 px)</option></select></div>
     <div class="card"><h3 style="margin-top:0">PIN do painel administrativo</h3><p class="mut small">Impede que outra pessoa abra o Painel neste aparelho. É uma barreira simples de uso, não criptografia dos dados.</p>
       <div class="row"><input id="pin1" type="password" inputmode="numeric" placeholder="Novo PIN (4 a 12 dígitos)" maxlength="12"><button class="btn sm" id="sp">${S.pinHash ? 'Trocar' : 'Definir'}</button></div>${S.pinHash ? '<button class="btn ghost sm" id="rp" style="margin-top:8px">Remover PIN</button>' : ''}</div>
-    <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. Exporte o backup para guardar ou para reunir vistorias de vários celulares: ao importar, os registros são <b>mesclados</b>, sem apagar os existentes.</p>
+    <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.26 · 03/11/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.27 · 14/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };
@@ -617,30 +791,83 @@ async function vAjustes(view) {
   if (deferredInstall) { $('#ib').hidden = false; $('#ib').onclick = () => { deferredInstall.prompt(); }; }
   if (navigator.storage?.estimate) navigator.storage.estimate().then(e => { $('#stg').textContent = `Armazenamento usado: ${(e.usage / 1048576).toFixed(1)} MB`; });
 }
-const blobToData = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+const blobToData = blob => new Promise((resolve, reject) => {
+  const fr = new FileReader(); fr.onload = () => resolve(fr.result); fr.onerror = () => reject(fr.error || new Error('Falha ao ler mídia para o backup.'));
+  fr.readAsDataURL(blob);
+});
+const fromData = async data => { if (!data) return null; const r = await fetch(data); if (!r.ok) throw new Error('Mídia inválida no backup.'); return r.blob(); };
 async function exportBackup(obraId) {
-  toast('Preparando backup…');
+  toast('Preparando backup com fotos originais e vídeos…');
   let obras = await DB.all('obras'), vs = await DB.all('vistorias'), ems = await DB.all('emissoes');
   if (obraId) { obras = obras.filter(o => o.id === obraId); vs = vs.filter(v => v.obraId === obraId); ems = ems.filter(e => e.obraId === obraId); }
-  const vids = new Set(vs.map(v => v.id)); const seqs = {};
+  const vids = new Set(vs.map(v => v.id)), seqs = {};
   for (const k of [new Date().getFullYear() - 1, new Date().getFullYear(), new Date().getFullYear() + 1]) seqs[k] = await DB.getSetting('seq-' + k, 0);
-  const parts = [`{"app":"all-vistorias","v":1,"exportadoEm":${Date.now()},"seqs":${JSON.stringify(seqs)},"obras":${JSON.stringify(obras)},"vistorias":${JSON.stringify(vs)},"emissoes":${JSON.stringify(ems)},"fotos":[`];
+  const parts = [`{"app":"all-vistorias","v":2,"exportadoEm":${Date.now()},"seqs":${JSON.stringify(seqs)},"obras":${JSON.stringify(obras)},"vistorias":${JSON.stringify(vs)},"emissoes":${JSON.stringify(ems)},"fotos":[`];
   let first = true;
-  for (const f of await DB.all('fotos')) { if (!vids.has(f.vistoriaId)) continue; const { blob, base, orig, ...rest } = f; parts.push((first ? '' : ',') + JSON.stringify({ ...rest, data: await blobToData(blob), baseData: base ? await blobToData(base) : undefined })); first = false; }
+  for (const f of await DB.all('fotos')) {
+    if (!vids.has(f.vistoriaId)) continue;
+    const { blob, base, orig, ...rest } = f;
+    parts.push((first ? '' : ',') + JSON.stringify({ ...rest, data: await blobToData(blob), baseData: base ? await blobToData(base) : undefined, origData: orig ? await blobToData(orig) : undefined }));
+    first = false;
+  }
+  parts.push('],"videos":['); first = true;
+  for (const x of await DB.all('videos')) {
+    if (!vids.has(x.vistoriaId)) continue;
+    const { blob, ...rest } = x;
+    parts.push((first ? '' : ',') + JSON.stringify({ ...rest, data: await blobToData(blob) }));
+    first = false;
+  }
   parts.push(']}');
   baixar(new Blob(parts, { type: 'application/json' }), `ALL-Vistorias_backup_${obraId ? 'obra_' : ''}${hoje()}.json`);
 }
+$('#vidCamIn').addEventListener('change', async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  try { if (files.length) await addVideos(files, 'camera'); } catch (err) { console.error(err); toast(err.message, 5500); }
+});
+$('#vidGalIn').addEventListener('change', async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  try { if (files.length) await addVideos(files, 'galeria'); } catch (err) { console.error(err); toast(err.message, 5500); }
+});
 $('#impIn').addEventListener('change', async e => {
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
   try {
-    toast('Importando…'); const d = JSON.parse(await file.text()); if (d.app !== 'all-vistorias') throw new Error('arquivo inválido');
-    for (const o of d.obras) await DB.put('obras', o);
-    for (const v of d.vistorias) { const cur = await DB.get('vistorias', v.id); if (!cur || (cur.updatedAt || 0) <= (v.updatedAt || 0)) await DB.put('vistorias', v); }
-    for (const x of d.emissoes) await DB.put('emissoes', x);
-    for (const f of d.fotos) { const { data, baseData, ...rest } = f; const o = { ...rest, blob: await (await fetch(data)).blob() }; if (baseData) o.base = await (await fetch(baseData)).blob(); await DB.put('fotos', o); }
-    for (const [ano, n] of Object.entries(d.seqs || {})) { const cur = await DB.getSetting('seq-' + ano, 0); if (n > cur) await DB.setSetting('seq-' + ano, n); }
-    toast(`Importado: ${d.obras.length} obra(s), ${d.vistorias.length} vistoria(s), ${d.fotos.length} foto(s)`, 4500); route();
-  } catch (err) { toast('Falha ao importar: ' + err.message, 5000); }
+    toast('Lendo e validando o backup…');
+    const d = JSON.parse(await file.text());
+    if (d.app !== 'all-vistorias' || !Array.isArray(d.obras) || !Array.isArray(d.vistorias)) throw new Error('arquivo inválido');
+    const entries = [];
+    for (const o of d.obras || []) entries.push({ store: 'obras', value: o });
+    for (const v of d.vistorias || []) {
+      const cur = await DB.get('vistorias', v.id);
+      if (!cur || (cur.updatedAt || 0) <= (v.updatedAt || 0)) entries.push({ store: 'vistorias', value: v });
+    }
+    for (const x of d.emissoes || []) entries.push({ store: 'emissoes', value: x });
+    let mediaBytes = 0;
+    for (const f of d.fotos || []) {
+      const { data, baseData, origData, ...rest } = f;
+      const blob = await fromData(data), base = await fromData(baseData), orig = await fromData(origData);
+      mediaBytes += blob.size + (base?.size || 0) + (orig?.size || 0);
+      entries.push({ store: 'fotos', value: { ...rest, blob, ...(base ? { base } : {}), ...(orig ? { orig } : {}) } });
+    }
+    for (const x of d.videos || []) {
+      const { data, ...rest } = x, blob = await fromData(data);
+      mediaBytes += blob.size;
+      entries.push({ store: 'videos', value: { ...rest, blob, size: rest.size || blob.size } });
+    }
+    if (navigator.storage?.estimate) {
+      const q = await navigator.storage.estimate();
+      if (q.quota && q.usage != null && mediaBytes > Math.max(0, q.quota - q.usage) * .9) throw new Error('Espaço insuficiente para importar todo o backup. Nada foi gravado; libere espaço e tente novamente.');
+    }
+    for (const [ano, n] of Object.entries(d.seqs || {})) {
+      const cur = await DB.getSetting('seq-' + ano, 0);
+      if (n > cur) entries.push({ store: 'settings', value: { key: 'seq-' + ano, value: n } });
+    }
+    await DB.putBatch(entries);
+    toast(`Importado atomicamente: ${(d.obras || []).length} obra(s), ${(d.vistorias || []).length} vistoria(s), ${(d.fotos || []).length} foto(s), ${(d.videos || []).length} vídeo(s)`, 5000);
+    route();
+  } catch (err) {
+    console.error(err);
+    toast('Falha no backup; nenhuma gravação parcial foi aplicada: ' + err.message, 6000);
+  }
 });
 
 /* ---------- início ---------- */

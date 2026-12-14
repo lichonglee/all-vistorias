@@ -19,8 +19,18 @@ const Rep = (() => {
     return { numero, titulo, rev: pad(rev), draft, obra: o.nome, local: v.local };
   }
 
+  function addVideoReferences(blocks, videos) {
+    if (!videos?.length) return;
+    blocks.push({ t: 'h1', text: 'VÍDEOS ASSOCIADOS' });
+    blocks.push({ t: 'p', text: 'Os arquivos de vídeo originais não são incorporados ao Word/PDF. Eles acompanham este relatório no pacote ZIP de mídias da vistoria.', small: true });
+    videos.forEach((v, i) => {
+      blocks.push({ t: 'h2', text: `Vídeo ${pad(i + 1)} — ${v.nome || 'Arquivo de vídeo'}` });
+      blocks.push({ t: 'p', text: `${v.descricao || 'Sem descrição'} · ${fTs(v.ts)} · ${((v.size || v.blob?.size || 0) / 1048576).toFixed(1)} MB` });
+    });
+  }
+
   function buildTecnico(ctx, cons) {
-    const { settings: S, obra: o, vistoria: v, fotos } = ctx;
+    const { settings: S, obra: o, vistoria: v, fotos, videos = [] } = ctx;
     const meta = cons ? head(ctx, 'RELATÓRIO CONSOLIDADO DE VISTORIA', 'RC') : head(ctx, 'MEMORIAL DE VISTORIA TÉCNICA', 'VT');
     const idx = {}; fotos.forEach((f, i) => idx[f.id] = i + 1);
     const B = [];
@@ -28,7 +38,7 @@ const Rep = (() => {
       ['Documento nº', `${meta.numero}  ·  Revisão ${meta.rev}`],
       ['Obra', o.nome], ['Cliente', o.cliente || '—'], ['Local visitado', v.local || '—'],
       ['Data da vistoria', `${fData(v.data)}${v.hora ? ' às ' + v.hora : ''}`],
-      ...(cons ? [['Conteúdo', `Memorial de vistoria técnica e registro fotográfico (${fotos.length} foto${fotos.length === 1 ? '' : 's'})`]] : []),
+      ...(cons ? [['Conteúdo', `Memorial técnico, registro fotográfico e ${videos.length} vídeo(s) associado(s)`]] : []),
       ['Responsável técnico', [S.rt.nome, S.rt.titulo, S.rt.crea && 'CREA ' + S.rt.crea].filter(Boolean).join(' · ') || '—'],
     ] });
     B.push({ t: 'h1', text: '1. IDENTIFICAÇÃO' });
@@ -80,13 +90,14 @@ const Rep = (() => {
     } else {
       B.push({ t: 'p', text: `O registro fotográfico completo desta vistoria (${fotos.length} foto${fotos.length === 1 ? '' : 's'}) encontra-se no Memorial Fotográfico associado.`, small: true });
     }
+    addVideoReferences(B, videos);
     B.push({ t: 'sign', city: 'Brasília-DF', data: fData(v.data), rt: S.rt });
     return { blocks: B, meta };
   }
   function buildConsolidado(ctx) { return buildTecnico(ctx, true); }
 
   function buildFotografico(ctx) {
-    const { settings: S, obra: o, vistoria: v, fotos } = ctx;
+    const { settings: S, obra: o, vistoria: v, fotos, videos = [] } = ctx;
     const meta = head(ctx, 'MEMORIAL FOTOGRÁFICO', 'MF');
     const B = [];
     B.push({ t: 'cover', title: meta.titulo, sub: v.tipo || 'Vistoria técnica', rows: [
@@ -94,10 +105,12 @@ const Rep = (() => {
       ['Obra', o.nome], ['Cliente', o.cliente || '—'], ['Local visitado', v.local || '—'],
       ['Data da vistoria', `${fData(v.data)}${v.hora ? ' às ' + v.hora : ''}`],
       ['Total de fotos', String(fotos.length)],
+      ...(videos.length ? [['Vídeos associados', String(videos.length)]] : []),
       ['Responsável técnico', [S.rt.nome, S.rt.titulo, S.rt.crea && 'CREA ' + S.rt.crea].filter(Boolean).join(' · ') || '—'],
     ] });
     B.push({ t: 'p', text: 'As fotografias a seguir foram registradas in loco por meio de aplicativo próprio, que associa a cada imagem a data, a hora e as coordenadas geográficas do aparelho no instante do registro.', small: true });
     B.push({ t: 'photos', items: fotos.map((f, i) => ({ f, cap1: `Foto ${nn(i + 1)} – ${descF(f)}`, cap2: legenda(f) })) });
+    addVideoReferences(B, videos);
     B.push({ t: 'sign', city: 'Brasília-DF', data: fData(v.data), rt: S.rt });
     return { blocks: B, meta };
   }

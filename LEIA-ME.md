@@ -17,9 +17,9 @@ Abra uma vez com internet; depois disso funciona offline. Permita **Câmera/Foto
 ## 3. Primeiro uso
 1. **Ajustes:** confira empresa, responsável técnico (preencha o **CREA**), seu nome e, se quiser, o PIN do painel.
 2. **Obras → + Obra → + Nova vistoria.**
-3. Aba **Fotos → Tirar foto:** cada foto guarda data/hora e GPS do momento do registro (também gravados na imagem). Escreva a descrição de cada foto.
+3. Aba **Fotos e vídeos:** tire ou importe fotos e vídeos curtos. Fotos registram data/hora e GPS; vídeos podem ter até 40 MB por arquivo e 100 MB por vistoria. Escreva descrições para contextualizar as mídias.
 4. **Constatações:** achados com gravidade, recomendação e fotos relacionadas. **Conclusão:** parecer e recomendações.
-5. **Emitir:** Memorial de Vistoria Técnica, Memorial Fotográfico e **Relatório Consolidado** (os dois em um único documento, sem repetir capa e cabeçalho) em **Word e PDF**, com logo, cores, cabeçalho e rodapé da ALL. Use "Compartilhar" para enviar por WhatsApp/e-mail.
+5. **Emitir:** antes de gerar, revise fotos originais em carrossel e reproduza manualmente os vídeos associados. A confirmação inicia a geração do Memorial de Vistoria Técnica, Memorial Fotográfico ou **Relatório Consolidado** em **Word e PDF**. Os documentos listam os vídeos; os arquivos originais acompanham o ZIP de mídias. Use "Compartilhar" para enviar por WhatsApp/e-mail.
 
 ## 4. Painel administrativo (aba Painel)
 Indicadores, filtros por obra, local, situação e período, agrupamento por obra ou por local visitado, registro de emissões (número VT/MF, revisão, formato, data, emissor) e exportação em CSV. Emissão oficial gera numeração sequencial (VT-001/2026) e controla revisões; sem marcar "oficial" sai um rascunho com marca d'água, sem registro.
@@ -32,11 +32,11 @@ Cada aparelho guarda seus próprios dados. Para consolidar: em **Ajustes → Exp
 - O PIN do painel é uma barreira simples, não criptografia.
 - Fotos importadas da galeria usam a data do arquivo e ficam sem GPS.
 
-## Versão 1.0.26 — 03/11/2026
+## Versão 1.0.27 — 14/12/2026
 
-A versão do ALL Vistorias segue o histórico próprio do repositório: `1.0` é a linha do produto e o número final corresponde ao total de commits desde o início (26 nesta publicação).
+A versão do ALL Vistorias segue o histórico próprio do repositório: `1.0` é a linha do produto e o número final corresponde ao total de commits desde o início (27 nesta publicação).
 
-Esta versão acrescenta exportação das fotos em ZIP com legendas, GPS, data e hora, incluindo a opção de baixar os arquivos originais sem alterações.
+Esta versão acrescenta vídeo por captura/importação, reprodução e descrição, exportação ZIP de fotos e vídeos, revisão em carrossel das fotos originais antes da geração e backup com restauração atômica de originais e vídeos.
 
 ## Manual ilustrado
 

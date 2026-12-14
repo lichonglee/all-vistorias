@@ -1,5 +1,16 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.27 · 14/12/2026
+
+- Capturar ou importar vídeos de até 40 MB por arquivo e 100 MB por vistoria, com reprodução e descrição.
+- Revisar fotos originais em carrossel e vídeos antes de confirmar a geração de relatórios; cancelar a prévia não emite documento.
+- Exportar fotos e vídeos juntos em ZIP, com legendas e metadados.
+- Incluir originais e vídeos no backup JSON e restaurar o conteúdo em uma transação IndexedDB.
+- Atualizar manual ilustrado e cache offline; migração IndexedDB adiciona a store de vídeos sem apagar dados existentes.
+
+## 1.0.26 · 03/11/2026
+
+
 ## 1.0.26 · 03/11/2026
 
 - Versão independente do ALL Vistorias: `1.0` identifica a linha do produto e o campo de correção acompanha o número de commits desde o início do repositório (26 nesta publicação).
