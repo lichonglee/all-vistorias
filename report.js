@@ -371,7 +371,7 @@ const Rep = (() => {
           else if (i % 2 === 0 && i > 0) np(); else need(hh + 10);
           const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 22;
         }
-      } else if (b.t === 'sign' {
+      } else if (b.t === 'sign') {
         need(130); y -= 36; para(`${b.city}, ${b.data}.`, { after: 40 });
         y -= 20; page.drawLine({ start: { x: PW / 2 - 110, y }, end: { x: PW / 2 + 110, y }, thickness: 0.7, color: hex(INK) });
         const ctr = (s, f, sz, col) => { y -= sz * 1.5; const t = san(s); page.drawText(t, { x: (PW - f.widthOfTextAtSize(t, sz)) / 2, y, size: sz, font: f, color: col }); };
