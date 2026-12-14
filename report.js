@@ -143,6 +143,7 @@ const Rep = (() => {
     const out = [];
     let firstPhoto = true, photoCount = 0;
     for (const b of blocks) {
+      if (photoPages && b.t !== 'photos' && b.t !== 'grid' && b.t !== 'pagebreak') { np(); photoPages = false; }
       if (b.t === 'cover') {
         out.push(P([new D.ImageRun({ type: 'png', data: logo.bytes, transformation: { width: Math.round(8.5 * CM), height: Math.round(8.5 * CM * logo.h / logo.w) } })], { align: A.CENTER, before: 600, after: 500 }));
         out.push(P([run(b.title, { size: 52, bold: true, color: DARK })], { align: A.CENTER, after: 80, line: 300 }));
@@ -241,8 +242,11 @@ const Rep = (() => {
     const hex = h => L.rgb(parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255);
     const san = s => String(s ?? '').replace(/[^\n -~ -ÿ–—‘’“”•…€]/g, '?');
     const PW = 595.28, PH = 841.89, ML = 56.7, CW = PW - 2 * ML, TOP = PH - 92, BOT = 64, CM = 28.3465;
-    const pages = []; let page, y, coverPage = null;
-    const np = () => { page = pdf.addPage([PW, PH]); pages.push(page); y = TOP; };
+    const pages = []; let page, y, coverPage = null, photoPages = false;
+    const np = (landscape = false) => {
+      page = pdf.addPage(landscape ? [PH, PW] : [PW, PH]); pages.push(page);
+      const size = page.getSize(); y = meta.photosOnly ? size.height - ML : size.height - 92;
+    };
     const need = h => { if (y - h < BOT) np(); };
     const wrap = (text, font, size, maxW) => {
       const out = [];
@@ -353,24 +357,22 @@ const Rep = (() => {
         b.rows.forEach((r, ri) => { if (y - rowH(r, widths, 9, 5) < BOT) { np(); dh(); } drawRow(r, widths, { size: 9, pad: 5, fills: ri % 2 ? ['F6F8FC', 'F6F8FC', 'F6F8FC', 'F6F8FC', 'F6F8FC'] : [] }); });
         y -= 8;
       } else if (b.t === 'grid') {
-        const gap = 14, mw = (CW - gap) / 2, mh = 150, cs = 8.5;
-        for (let i = 0; i < b.items.length; i += 2) {
-          const row = b.items.slice(i, i + 2);
-          const hh = Math.max(...row.map(it => fit(it.f, mw, mh).h + capH(it, mw, cs)));
-          need(hh + 10); y -= 4;
-          let used = 0;
-          for (let k = 0; k < row.length; k++) used = Math.max(used, await photoBox(row[k], ML + k * (mw + gap), y, mw, mh, cs));
-          y -= used + 8;
+        const cs = 8.5;
+        for (const it of b.items) {
+          np(it.f.w > it.f.h);
+          const size = page.getSize(), mw = size.width - 2 * ML, mh = size.height - 92 - BOT - capH(it, mw, cs) - 12;
+          const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 8;
         }
+        photoPages = b.items.length > 0;
       } else if (b.t === 'photos') {
         const cs = 10;
-        for (let i = 0; i < b.items.length; i++) {
-          const it = b.items[i]; const mw = CW, mh = meta.photosOnly ? PH - TOP - BOT - 30 : (b.mh || 8.6) * CM;
-          const hh = fit(it.f, mw, mh).h + capH(it, mw, cs);
-          if (meta.photosOnly) { if (!page || i > 0) np(); }
-          else if (i % 2 === 0 && i > 0) np(); else need(hh + 10);
-          const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 22;
+        for (const it of b.items) {
+          np(it.f.w > it.f.h);
+          const size = page.getSize(), mw = size.width - 2 * ML;
+          const mh = size.height - (meta.photosOnly ? 2 * ML : 92 + BOT) - capH(it, mw, cs) - 12;
+          const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 18;
         }
+        photoPages = b.items.length > 0;
       } else if (b.t === 'sign') {
         need(130); y -= 36; para(`${b.city}, ${b.data}.`, { after: 40 });
         y -= 20; page.drawLine({ start: { x: PW / 2 - 110, y }, end: { x: PW / 2 + 110, y }, thickness: 0.7, color: hex(INK) });
@@ -383,19 +385,20 @@ const Rep = (() => {
     // cabeçalho, rodapé e marca d'água (passada final: total de páginas conhecido)
     const total = pages.length;
     pages.forEach((pg, i) => {
-      if (meta.draft) { const t = 'RASCUNHO'; pg.drawText(t, { x: 130, y: 230, size: 96, font: FB, color: L.rgb(0.93, 0.85, 0.85), rotate: L.degrees(45), opacity: 0.55 }); }
+      const { width: pageW, height: pageH } = pg.getSize(), pageCW = pageW - 2 * ML;
+      if (meta.draft) { const t = 'RASCUNHO'; pg.drawText(t, { x: pageW * 0.22, y: pageH * 0.28, size: 96, font: FB, color: L.rgb(0.93, 0.85, 0.85), rotate: L.degrees(45), opacity: 0.55 }); }
       if (pg !== coverPage && !meta.photosOnly) {
         const lh = 24, lw = lh * logo.w / logo.h;
-        pg.drawImage(logoImg, { x: ML, y: PH - 38 - lh, width: lw, height: lh });
+        pg.drawImage(logoImg, { x: ML, y: pageH - 38 - lh, width: lw, height: lh });
         const r1 = san(`${meta.titulo} · ${meta.numero} · Rev. ${meta.rev}` + (meta.draft ? ' · RASCUNHO' : '')), r2 = san(`${meta.obra} — ${meta.local || ''}`);
-        pg.drawText(r1, { x: ML + CW - F.widthOfTextAtSize(r1, 8), y: PH - 44, size: 8, font: meta.draft ? FB : F, color: meta.draft ? hex('C0392B') : hex(MUTED) });
-        let r2s = r2; while (r2s.length > 4 && F.widthOfTextAtSize(r2s, 8) > CW - lw - 20) r2s = r2s.slice(0, -2);
-        pg.drawText(r2s === r2 ? r2 : r2s + '…', { x: ML + CW - F.widthOfTextAtSize(r2s === r2 ? r2 : r2s + '…', 8), y: PH - 55, size: 8, font: F, color: hex(MUTED) });
-        pg.drawLine({ start: { x: ML, y: PH - 64 }, end: { x: ML + CW, y: PH - 64 }, thickness: 1.6, color: hex(BLUE) });
+        pg.drawText(r1, { x: ML + pageCW - F.widthOfTextAtSize(r1, 8), y: pageH - 44, size: 8, font: meta.draft ? FB : F, color: meta.draft ? hex('C0392B') : hex(MUTED) });
+        let r2s = r2; while (r2s.length > 4 && F.widthOfTextAtSize(r2s, 8) > pageCW - lw - 20) r2s = r2s.slice(0, -2);
+        pg.drawText(r2s === r2 ? r2 : r2s + '…', { x: ML + pageCW - F.widthOfTextAtSize(r2s === r2 ? r2 : r2s + '…', 8), y: pageH - 55, size: 8, font: F, color: hex(MUTED) });
+        pg.drawLine({ start: { x: ML, y: pageH - 64 }, end: { x: ML + pageCW, y: pageH - 64 }, thickness: 1.6, color: hex(BLUE) });
         const ft = san(`${S.empresa.nome} · CNPJ ${S.empresa.cnpj} · ${S.empresa.endereco}`), pn = `Página ${i + 1} de ${total}`;
-        pg.drawLine({ start: { x: ML, y: 46 }, end: { x: ML + CW, y: 46 }, thickness: 0.6, color: hex(LINE) });
-        pg.drawText(ft, { x: (PW - F.widthOfTextAtSize(ft, 7)) / 2, y: 36, size: 7, font: F, color: hex(MUTED) });
-        pg.drawText(pn, { x: (PW - F.widthOfTextAtSize(pn, 7.5)) / 2, y: 25, size: 7.5, font: F, color: hex(MUTED) });
+        pg.drawLine({ start: { x: ML, y: 46 }, end: { x: ML + pageCW, y: 46 }, thickness: 0.6, color: hex(LINE) });
+        pg.drawText(ft, { x: (pageW - F.widthOfTextAtSize(ft, 7)) / 2, y: 36, size: 7, font: F, color: hex(MUTED) });
+        pg.drawText(pn, { x: (pageW - F.widthOfTextAtSize(pn, 7.5)) / 2, y: 25, size: 7.5, font: F, color: hex(MUTED) });
       }
     });
     return new Blob([await pdf.save()], { type: 'application/pdf' });
