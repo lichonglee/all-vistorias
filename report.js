@@ -313,7 +313,7 @@ const Rep = (() => {
     };
 
     const photoBox = async (it, x, top, mw, mh, capSize) => {
-      const im = await pdf.embedJpg(it.f.bytes); const s = fit(it.f, mw, mh);
+      const im = it.f.pdfImageType === 'image/png' ? await pdf.embedPng(it.f.bytes) : await pdf.embedJpg(it.f.bytes); const s = fit(it.f, mw, mh);
       const ix = x + (mw - s.w) / 2;
       page.drawRectangle({ x: ix - 0.5, y: top - s.h - 0.5, width: s.w + 1, height: s.h + 1, borderColor: hex(LINE), borderWidth: 0.6 });
       page.drawImage(im, { x: ix, y: top - s.h, width: s.w, height: s.h });
