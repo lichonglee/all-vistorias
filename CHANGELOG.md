@@ -2,7 +2,7 @@
 
 ## 1.0.28 · 14/12/2026
 
-- Adiciona, na guia Emitir, a opção PDF somente de fotos: páginas com imagens em tela cheia, sem capa, legendas, assinatura, cabeçalho ou rodapé.
+- Adiciona, na guia Emitir, PDF somente de fotos, com uma imagem por página e escolha entre fotos tratadas ou originais preservadas; sem capa, legendas, assinatura, cabeçalho ou rodapé.
 - Mantém revisão das mídias antes da geração e respeita emissão oficial ou rascunho.
 
 ## 1.0.27 · 14/12/2026
