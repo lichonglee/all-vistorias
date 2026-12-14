@@ -231,6 +231,186 @@ function startVideoCapture(vid, kind) {
   videoTarget = vid;
   (kind === 'camera' ? $('#vidCamIn') : $('#vidGalIn')).click();
 }
+function videoRecorderConfig(maxSide) {
+  if (!window.MediaRecorder) throw new Error('Este navegador não oferece gravação de vídeo editado.');
+  const candidates = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+  const mimeType = candidates.find(t => MediaRecorder.isTypeSupported?.(t));
+  if (!mimeType) throw new Error('Este navegador não oferece um formato de gravação compatível.');
+  const rate = maxSide >= 720 ? 1800000 : maxSide >= 480 ? 950000 : 550000;
+  return { mimeType, videoBitsPerSecond: rate, audioBitsPerSecond: 128000 };
+}
+function drawVideoFrame(video, canvas, rotation, mirror, maxSide, fixedSize) {
+  const sw = video.videoWidth, sh = video.videoHeight;
+  if (!sw || !sh) return false;
+  const angle = ((Number(rotation) % 360) + 360) % 360, swap = angle === 90 || angle === 270;
+  const rw = swap ? sh : sw, rh = swap ? sw : sh, scaleMax = Math.min(1, maxSide / Math.max(rw, rh));
+  const width = fixedSize?.width || Math.max(2, Math.round(rw * scaleMax / 2) * 2);
+  const height = fixedSize?.height || Math.max(2, Math.round(rh * scaleMax / 2) * 2);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const scale = Math.min(width / rw, height / rh), dw = sw * scale, dh = sh * scale, ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, width, height);
+  ctx.save(); ctx.translate(width / 2, height / 2); ctx.rotate(angle * Math.PI / 180); ctx.scale(mirror ? -1 : 1, 1);
+  ctx.drawImage(video, -dw / 2, -dh / 2, dw, dh); ctx.restore(); return true;
+}
+async function storeRecordedVideo(vid, blob, meta = {}) {
+  if (!blob?.size) throw new Error('O vídeo ficou vazio; tente gravar novamente.');
+  if (blob.size > VIDEO_MAX_FILE) throw new Error('O arquivo editado ultrapassa 40 MB. Escolha uma resolução menor ou um trecho mais curto.');
+  const v = await DB.get('vistorias', vid); if (!v) throw new Error('Vistoria não encontrada.');
+  const videos = await DB.by('videos', 'vistoriaId', vid);
+  if (videos.reduce((n, x) => n + (x.size || x.blob?.size || 0), 0) + blob.size > VIDEO_MAX_VISIT) throw new Error('O limite total desta vistoria é 100 MB. Exporte ou remova vídeos antes de salvar outra cópia.');
+  await ensureStorage(blob.size);
+  const type = blob.type || 'video/webm', ext = type.includes('mp4') ? 'mp4' : 'webm', now = Date.now();
+  const row = { id: DB.uid(), vistoriaId: vid, blob: blob.slice(0, blob.size, type), ts: now, descricao: meta.descricao || '', origem: meta.origem || 'editado',
+    nome: meta.nome || ('video_' + now + '.' + ext), tipo: type, ext, size: blob.size, durationSeconds: Math.min(30, Math.max(0, Number(meta.durationSeconds) || 0)),
+    ...(meta.originalId ? { originalId: meta.originalId } : {}), ...(meta.rotation != null ? { rotation: Number(meta.rotation) } : {}),
+    ...(meta.mirror ? { mirror: true } : {}), ...(meta.maxSide ? { maxSide: Number(meta.maxSide) } : {}) };
+  try { await DB.putBatch([{ store: 'videos', value: row }]); }
+  catch (err) { if (err?.name === 'QuotaExceededError') throw new Error('Sem espaço suficiente. O vídeo original foi preservado; libere espaço e tente novamente.'); throw err; }
+  const fresh = await DB.get('vistorias', vid);
+  if (fresh) { fresh.nVideos = (await DB.by('videos', 'vistoriaId', vid)).length; await touchV(fresh); }
+  return row;
+}
+async function videoCameraSheet(vid) {
+  if (!navigator.mediaDevices?.getUserMedia) { startVideoCapture(vid, 'camera'); return; }
+  let camera = null, output = null, recorder = null, frameId = 0, timer = null, cancelled = false, source = null;
+  const el = modal('<h2>Gravar vídeo · até 30 s</h2><label>Orientação</label><select id="camOrientation"><option value="landscape">Deitada · 16:9</option><option value="portrait">Em pé · 9:16</option></select>' +
+    '<div id="cam-frame" style="max-height:38vh;background:#101722;display:flex;justify-content:center;overflow:hidden"><canvas id="cam-view" style="max-height:38vh;max-width:100%;object-fit:contain"></canvas></div>' +
+    '<video id="cam-source" autoplay muted playsinline style="display:none"></video><p id="cam-time" class="mut small">00:00 / 00:30</p><div id="cam-status" class="mut small">Aguardando permissão da câmera…</div>' +
+    '<div class="row wrap"><button class="btn grow" id="cam-record" disabled>Iniciar gravação</button><button class="btn sec grow" id="cam-native">Usar câmera do aparelho</button><button class="btn ghost" id="cam-close">Cancelar</button></div>', () => {
+      cancelled = true; clearInterval(timer); cancelAnimationFrame(frameId); source?.pause(); camera?.getTracks().forEach(t => t.stop()); output?.getTracks().forEach(t => t.stop());
+      if (recorder?.state === 'recording') recorder.stop();
+    });
+  source = el.querySelector('#cam-source');
+  const preview = el.querySelector('#cam-view'), orient = el.querySelector('#camOrientation');
+  el.querySelector('#cam-native').onclick = () => { closeModal(); startVideoCapture(vid, 'camera'); };
+  el.querySelector('#cam-close').onclick = closeModal;
+  const drawPreview = () => {
+    if (!source.videoWidth) return;
+    const portrait = orient.value === 'portrait', outW = portrait ? 360 : 640, outH = portrait ? 640 : 360;
+    const rotate = (source.videoWidth > source.videoHeight) === portrait ? 90 : 0;
+    drawVideoFrame(source, preview, rotate, false, 640, { width: outW, height: outH });
+  };
+  orient.onchange = () => { el.querySelector('#cam-frame').style.aspectRatio = orient.value === 'portrait' ? '9 / 16' : '16 / 9'; drawPreview(); };
+  try {
+    camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: true });
+    if (cancelled) { camera.getTracks().forEach(t => t.stop()); return; }
+    source.srcObject = camera; await source.play();
+    const previewLoop = () => { if (!cancelled && !recorder) { drawPreview(); frameId = requestAnimationFrame(previewLoop); } };
+    drawPreview(); frameId = requestAnimationFrame(previewLoop);
+    el.querySelector('#cam-status').textContent = 'Escolha Deitada ou Em pé. A gravação para automaticamente em 30 segundos.';
+    const button = el.querySelector('#cam-record'); button.disabled = false;
+    button.onclick = async () => {
+      if (recorder?.state === 'recording') { clearInterval(timer); button.disabled = true; el.querySelector('#cam-status').textContent = 'Finalizando gravação…'; recorder.stop(); return; }
+      try {
+        const portrait = orient.value === 'portrait', outW = portrait ? 720 : 1280, outH = portrait ? 1280 : 720;
+        const canvas = document.createElement('canvas'); canvas.width = outW; canvas.height = outH;
+        const rotate = (source.videoWidth > source.videoHeight) === portrait ? 90 : 0;
+        drawVideoFrame(source, canvas, rotate, false, 720, { width: outW, height: outH });
+        output = canvas.captureStream(30); camera.getAudioTracks().forEach(t => output.addTrack(t.clone()));
+        recorder = new MediaRecorder(output, videoRecorderConfig(720));
+        const chunks = [], done = new Promise((resolve, reject) => {
+          recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+          recorder.onerror = () => reject(new Error('A gravação foi interrompida pelo navegador.'));
+          recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || 'video/webm' }));
+        });
+        recorder.start(250); const started = Date.now(); button.textContent = 'Parar gravação';
+        el.querySelector('#cam-status').textContent = 'Gravando…';
+        timer = setInterval(() => {
+          const elapsed = Math.min(30, (Date.now() - started) / 1000);
+          el.querySelector('#cam-time').textContent = '00:' + String(Math.floor(elapsed)).padStart(2, '0') + ' / 00:30';
+          if (elapsed >= 30 && recorder?.state === 'recording') { clearInterval(timer); recorder.stop(); button.disabled = true; el.querySelector('#cam-status').textContent = 'Limite de 30 segundos; salvando…'; }
+        }, 100);
+        const draw = () => { drawVideoFrame(source, canvas, rotate, false, 720, { width: outW, height: outH }); if (recorder?.state === 'recording') frameId = requestAnimationFrame(draw); };
+        draw(); const blob = await done; clearInterval(timer); cancelAnimationFrame(frameId); output.getTracks().forEach(t => t.stop()); output = null;
+        if (cancelled) return;
+        const durationSeconds = Math.min(30, (Date.now() - started) / 1000);
+        await storeRecordedVideo(vid, blob, { origem: 'camera', nome: 'camera_' + Date.now() + '.' + (blob.type.includes('mp4') ? 'mp4' : 'webm'), durationSeconds, maxSide: 720 });
+        closeModal(); toast('Vídeo gravado e salvo'); await route();
+      } catch (err) {
+        clearInterval(timer); output?.getTracks().forEach(t => t.stop()); output = null; recorder = null;
+        button.disabled = false; button.textContent = 'Iniciar gravação'; el.querySelector('#cam-status').textContent = err.message;
+      }
+    };
+  } catch (err) {
+    if (cancelled) return;
+    el.querySelector('#cam-status').textContent = err.name === 'NotAllowedError' ? 'Permita câmera e microfone ou use a câmera do aparelho.' : 'Não foi possível abrir a câmera. Use a câmera do aparelho ou importe pela galeria.';
+  }
+}
+async function videoEditorSheet(id) {
+  const f = await DB.get('videos', id); if (!f) return;
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { toast('Este navegador não permite editar vídeo; o original continua preservado.', 4500); return; }
+  let cancelled = false, sourceStream = null, output = null, recorder = null, frameId = 0, watchdog = null, player = null;
+  const el = modal('<h2>Editar uma cópia do vídeo</h2><video id="edit-source" class="media-video" controls playsinline preload="metadata"></video>' +
+    '<p class="mut small">O original será mantido. Defina início e fim para um trecho de até 30 segundos.</p>' +
+    '<div class="grid2"><div><label>Início do trecho (s)</label><input id="edit-start" type="number" min="0" step="0.1" value="0"></div><div><label>Fim do trecho (s)</label><input id="edit-end" type="number" min="0" step="0.1" value="30"></div></div>' +
+    '<div class="grid2"><div><label>Girar</label><select id="edit-rotate"><option value="0">Sem giro</option><option value="90">90° à direita</option><option value="180">180°</option><option value="270">90° à esquerda</option></select></div><div><label>Reduzir resolução e tamanho</label><select id="edit-size"><option value="720">720p · maior</option><option value="480" selected>480p · menor</option><option value="360">360p · compacto</option></select></div></div>' +
+    '<div class="sw"><input id="edit-mirror" type="checkbox"><label for="edit-mirror">Espelhar horizontalmente</label></div>' +
+    '<div id="edit-status" class="mut small" aria-live="polite">Carregando vídeo…</div><div class="row wrap"><button class="btn grow" id="edit-save" disabled>Salvar cópia editada</button><button class="btn ghost" id="edit-cancel">Cancelar</button></div>', () => {
+      cancelled = true; clearTimeout(watchdog); cancelAnimationFrame(frameId); player?.pause(); sourceStream?.getTracks().forEach(t => t.stop()); output?.getTracks().forEach(t => t.stop());
+      if (recorder?.state === 'recording') recorder.stop();
+    });
+  player = el.querySelector('#edit-source'); player.src = videoUrlOf(f);
+  const start = el.querySelector('#edit-start'), end = el.querySelector('#edit-end'), save = el.querySelector('#edit-save'), status = el.querySelector('#edit-status');
+  const update = () => {
+    if (!Number.isFinite(player.duration) || !player.duration) return;
+    const s = Number(start.value), e = Number(end.value), length = e - s;
+    end.max = String(Math.min(player.duration, s + 30));
+    save.disabled = s < 0 || e > player.duration || length <= 0 || length > 30 || !player.videoWidth;
+    status.textContent = 'Trecho selecionado: ' + Math.max(0, length).toFixed(1) + ' s (máximo 30 s).';
+  };
+  player.onloadedmetadata = () => {
+    if (!Number.isFinite(player.duration) || !player.duration) { status.textContent = 'Não foi possível ler a duração.'; return; }
+    start.max = String(Math.max(0, player.duration - 0.1)); start.value = '0';
+    end.value = String(Math.min(30, player.duration).toFixed(1)); update();
+  };
+  player.onerror = () => { status.textContent = 'Este formato não pode ser editado aqui; o original continua salvo.'; save.disabled = true; };
+  start.oninput = () => { if (Number(end.value) > Number(start.value) + 30) end.value = String(Number(start.value) + 30); if (Number(end.value) <= Number(start.value)) end.value = String(Math.min(player.duration, Number(start.value) + 1)); update(); };
+  end.oninput = () => { if (Number(end.value) - Number(start.value) > 30) start.value = String(Number(end.value) - 30); update(); };
+  el.querySelector('#edit-cancel').onclick = closeModal;
+  save.onclick = async () => {
+    const s = Number(start.value), e = Number(end.value), maxSide = Number(el.querySelector('#edit-size').value), rotation = Number(el.querySelector('#edit-rotate').value), mirror = el.querySelector('#edit-mirror').checked;
+    if (!Number.isFinite(player.duration) || s < 0 || e <= s || e > player.duration || e - s > 30) return toast('Escolha um trecho válido de até 30 segundos.');
+    const config = videoRecorderConfig(maxSide), canvas = document.createElement('canvas');
+    const swap = rotation === 90 || rotation === 270, rw = swap ? player.videoHeight : player.videoWidth, rh = swap ? player.videoWidth : player.videoHeight;
+    const scale = Math.min(1, maxSide / Math.max(rw, rh)), size = { width: Math.max(2, Math.round(rw * scale / 2) * 2), height: Math.max(2, Math.round(rh * scale / 2) * 2) };
+    canvas.width = size.width; canvas.height = size.height;
+    const draw = () => drawVideoFrame(player, canvas, rotation, mirror, maxSide, size);
+    save.disabled = true; player.controls = false; player.pause(); status.textContent = 'Preparando vídeo…';
+    try {
+      sourceStream = player.captureStream?.() || player.mozCaptureStream?.();
+      if (!sourceStream) throw new Error('Este navegador não permite processar o vídeo. O original continua preservado.');
+      output = canvas.captureStream(30); sourceStream.getAudioTracks().forEach(t => output.addTrack(t.clone())); draw();
+      await new Promise((resolve, reject) => {
+        if (Math.abs(player.currentTime - s) < 0.03) return resolve();
+        const seekTimer = setTimeout(() => reject(new Error('Tempo esgotado ao posicionar o início.')), 5000);
+        player.addEventListener('seeked', () => { clearTimeout(seekTimer); resolve(); }, { once: true }); player.currentTime = s;
+      });
+      const chunks = []; recorder = new MediaRecorder(output, config);
+      const complete = new Promise((resolve, reject) => {
+        recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+        recorder.onerror = () => reject(new Error('Falha durante a edição do vídeo.'));
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || 'video/webm' }));
+      });
+      recorder.start(250); await player.play(); status.textContent = 'Aplicando as alterações…';
+      const render = () => {
+        draw();
+        if (cancelled) { if (recorder?.state === 'recording') recorder.stop(); return; }
+        if (player.currentTime >= e || player.ended) { player.pause(); if (recorder?.state === 'recording') recorder.stop(); return; }
+        frameId = requestAnimationFrame(render);
+      };
+      render(); watchdog = setTimeout(() => { if (recorder?.state === 'recording') { player.pause(); recorder.stop(); } }, (e - s) * 1000 + 2500);
+      const blob = await complete; clearTimeout(watchdog); cancelAnimationFrame(frameId);
+      if (cancelled) return;
+      const base = (f.nome || 'video').replace(/\\.[^.]+$/, ''), ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+      await storeRecordedVideo(f.vistoriaId, blob, { origem: 'editado', originalId: f.originalId || f.id, nome: base + '_editado_' + Date.now() + '.' + ext, descricao: f.descricao, durationSeconds: e - s, rotation, mirror, maxSide });
+      closeModal(); toast('Cópia editada salva; o original foi mantido.'); await route();
+    } catch (err) {
+      clearTimeout(watchdog); output?.getTracks().forEach(t => t.stop()); output = null; sourceStream?.getTracks().forEach(t => t.stop()); sourceStream = null;
+      recorder = null; player.controls = true; save.disabled = false; status.textContent = err.message; console.error(err);
+    }
+  };
+}
 async function videoSheet(id) {
   const f = await DB.get('videos', id); if (!f) return;
   const url = videoUrlOf(f);
@@ -238,9 +418,10 @@ async function videoSheet(id) {
     <div id="verr" class="media-error" hidden>Este formato não pode ser reproduzido neste navegador. O arquivo continua salvo sem conversão.</div>
     <div class="mut small">${esc(f.nome)} · ${Rep.fTs(f.ts)} · ${((f.size || f.blob.size) / 1048576).toFixed(1)} MB</div>
     <label>Descrição do vídeo</label><textarea id="vd" rows="3" placeholder="Descreva o trecho registrado">${esc(f.descricao)}</textarea>
-    <div class="row wrap"><button class="btn grow" id="vs">Salvar descrição</button><button class="btn bad sm" id="vdel">Excluir vídeo</button><button class="btn ghost sm" id="vc">Fechar</button></div>`);
+    <div class="row wrap"><button class="btn sec grow" id="vedit">Editar cópia · até 30 s</button><button class="btn grow" id="vs">Salvar descrição</button><button class="btn bad sm" id="vdel">Excluir vídeo</button><button class="btn ghost sm" id="vc">Fechar</button></div>`);
   const player = el.querySelector('#vplay'); player.src = url;
   player.onerror = () => { el.querySelector('#verr').hidden = false; };
+  el.querySelector('#vedit').onclick = () => { closeModal(); videoEditorSheet(id); };
   el.querySelector('#vs').onclick = async () => { f.descricao = el.querySelector('#vd').value.trim(); await DB.put('videos', f); const v = await DB.get('vistorias', f.vistoriaId); if (v) await touchV(v); closeModal(); await route(); };
   el.querySelector('#vdel').onclick = async () => {
     if (!await confirmar('Excluir este vídeo?')) return;
@@ -539,7 +720,7 @@ async function vVistoria(view, id) {
       <div class="media-list">${videos.map((x, i) => `<div class="card media-card"><video class="media-video" src="${videoUrlOf(x)}" controls playsinline preload="metadata" aria-label="Vídeo ${i + 1}: ${esc(x.nome)}"></video><b>${esc(x.nome)}</b><div class="mut small">${Rep.fTs(x.ts)} · ${((x.size || x.blob.size) / 1048576).toFixed(1)} MB · ${esc(x.descricao || 'Sem descrição')}</div><button class="btn sec sm" data-v="${x.id}" style="margin-top:8px">Descrição e opções</button></div>`).join('')}</div>
       ${videos.length ? '' : '<div class="empty">Nenhum vídeo registrado.</div>'}`;
     $('#cam').onclick = () => startCapture(v.id, 'cam'); $('#gal').onclick = () => startCapture(v.id, 'gal');
-    $('#vcam').onclick = () => startVideoCapture(v.id, 'camera'); $('#vgal').onclick = () => startVideoCapture(v.id, 'gallery');
+    $('#vcam').onclick = () => videoCameraSheet(v.id); $('#vgal').onclick = () => startVideoCapture(v.id, 'gallery');
     tb.querySelectorAll('[data-p]').forEach(p => p.onclick = () => photoSheet(p.dataset.p, false));
     tb.querySelectorAll('[data-v]').forEach(b => b.onclick = () => videoSheet(b.dataset.v));
   }
@@ -842,7 +1023,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.31 · 14/12/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.32 · 14/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };

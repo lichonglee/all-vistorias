@@ -1,5 +1,11 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.32 · 14/12/2026
+
+- Adiciona gravação de vídeo em orientação deitada (16:9) ou em pé (9:16), com limite de 30 segundos.
+- Permite editar uma cópia com início/fim ajustáveis até 30 s, giro, espelhamento e redução de resolução/bitrate; preserva o original.
+- Mantém o vídeo editado sujeito aos limites de 40 MB por arquivo e 100 MB por vistoria e à cota disponível no aparelho.
+
 ## 1.0.31 · 14/12/2026
 
 - Corrige a captura de fotos com prévia direta da câmera do navegador, mantendo a opção de abrir a câmera nativa e a importação pela galeria.
