@@ -368,7 +368,8 @@ const Rep = (() => {
         const cs = 10;
         for (const it of b.items) {
           np(it.f.w > it.f.h);
-          const size = page.getSize(), mw = size.width - 2 * ML, mh = size.height - 92 - BOT - capH(it, mw, cs) - 12;
+          const size = page.getSize(), mw = size.width - 2 * ML;
+          const mh = size.height - (meta.photosOnly ? 2 * ML : 92 + BOT) - capH(it, mw, cs) - 12;
           const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 18;
         }
         photoPages = b.items.length > 0;
