@@ -96,22 +96,28 @@ const Rep = (() => {
   }
   function buildConsolidado(ctx) { return buildTecnico(ctx, true); }
 
-  function buildFotografico(ctx) {
+  function buildFotografico(ctx, somenteFotos = false) {
     const { settings: S, obra: o, vistoria: v, fotos, videos = [] } = ctx;
-    const meta = head(ctx, 'MEMORIAL FOTOGRÁFICO', 'MF');
+    const meta = head(ctx, somenteFotos ? 'FOTOS DA VISTORIA' : 'MEMORIAL FOTOGRÁFICO', somenteFotos ? 'PF' : 'MF');
     const B = [];
-    B.push({ t: 'cover', title: meta.titulo, sub: v.tipo || 'Vistoria técnica', rows: [
-      ['Documento nº', `${meta.numero}  ·  Revisão ${meta.rev}`],
-      ['Obra', o.nome], ['Cliente', o.cliente || '—'], ['Local visitado', v.local || '—'],
-      ['Data da vistoria', `${fData(v.data)}${v.hora ? ' às ' + v.hora : ''}`],
-      ['Total de fotos', String(fotos.length)],
-      ...(videos.length ? [['Vídeos associados', String(videos.length)]] : []),
-      ['Responsável técnico', [S.rt.nome, S.rt.titulo, S.rt.crea && 'CREA ' + S.rt.crea].filter(Boolean).join(' · ') || '—'],
-    ] });
-    B.push({ t: 'p', text: 'As fotografias a seguir foram registradas in loco por meio de aplicativo próprio, que associa a cada imagem a data, a hora e as coordenadas geográficas do aparelho no instante do registro.', small: true });
-    B.push({ t: 'photos', items: fotos.map((f, i) => ({ f, cap1: `Foto ${nn(i + 1)} – ${descF(f)}`, cap2: legenda(f) })) });
-    addVideoReferences(B, videos);
-    B.push({ t: 'sign', city: 'Brasília-DF', data: fData(v.data), rt: S.rt });
+    if (!somenteFotos) {
+      B.push({ t: 'cover', title: meta.titulo, sub: v.tipo || 'Vistoria técnica', rows: [
+        ['Documento nº', `${meta.numero}  ·  Revisão ${meta.rev}`],
+        ['Obra', o.nome], ['Cliente', o.cliente || '—'], ['Local visitado', v.local || '—'],
+        ['Data da vistoria', `${fData(v.data)}${v.hora ? ' às ' + v.hora : ''}`],
+        ['Total de fotos', String(fotos.length)],
+        ...(videos.length ? [['Vídeos associados', String(videos.length)]] : []),
+        ['Responsável técnico', [S.rt.nome, S.rt.titulo, S.rt.crea && 'CREA ' + S.rt.crea].filter(Boolean).join(' · ') || '—'],
+      ] });
+      B.push({ t: 'p', text: 'As fotografias a seguir foram registradas in loco por meio de aplicativo próprio, que associa a cada imagem a data, a hora e as coordenadas geográficas do aparelho no instante do registro.', small: true });
+    } else {
+      meta.photosOnly = true;
+    }
+    B.push({ t: 'photos', items: fotos.map((f, i) => ({ f, cap1: somenteFotos ? '' : `Foto ${nn(i + 1)} – ${descF(f)}`, cap2: somenteFotos ? '' : legenda(f) })) });
+    if (!somenteFotos) {
+      addVideoReferences(B, videos);
+      B.push({ t: 'sign', city: 'Brasília-DF', data: fData(v.data), rt: S.rt });
+    }
     return { blocks: B, meta };
   }
 
@@ -359,12 +365,13 @@ const Rep = (() => {
       } else if (b.t === 'photos') {
         const cs = 10;
         for (let i = 0; i < b.items.length; i++) {
-          const it = b.items[i]; const mw = CW, mh = (b.mh || 8.6) * CM;
+          const it = b.items[i]; const mw = CW, mh = meta.photosOnly ? PH - TOP - BOT - 30 : (b.mh || 8.6) * CM;
           const hh = fit(it.f, mw, mh).h + capH(it, mw, cs);
-          if (i % 2 === 0 && i > 0) np(); else need(hh + 10);
+          if (meta.photosOnly) { if (!page || i > 0) np(); }
+          else if (i % 2 === 0 && i > 0) np(); else need(hh + 10);
           const used = await photoBox(it, ML, y, mw, mh, cs); y -= used + 22;
         }
-      } else if (b.t === 'sign') {
+      } else if (b.t === 'sign' {
         need(130); y -= 36; para(`${b.city}, ${b.data}.`, { after: 40 });
         y -= 20; page.drawLine({ start: { x: PW / 2 - 110, y }, end: { x: PW / 2 + 110, y }, thickness: 0.7, color: hex(INK) });
         const ctr = (s, f, sz, col) => { y -= sz * 1.5; const t = san(s); page.drawText(t, { x: (PW - f.widthOfTextAtSize(t, sz)) / 2, y, size: sz, font: f, color: col }); };
@@ -377,7 +384,7 @@ const Rep = (() => {
     const total = pages.length;
     pages.forEach((pg, i) => {
       if (meta.draft) { const t = 'RASCUNHO'; pg.drawText(t, { x: 130, y: 230, size: 96, font: FB, color: L.rgb(0.93, 0.85, 0.85), rotate: L.degrees(45), opacity: 0.55 }); }
-      if (pg !== coverPage) {
+      if (pg !== coverPage && !meta.photosOnly) {
         const lh = 24, lw = lh * logo.w / logo.h;
         pg.drawImage(logoImg, { x: ML, y: PH - 38 - lh, width: lw, height: lh });
         const r1 = san(`${meta.titulo} · ${meta.numero} · Rev. ${meta.rev}` + (meta.draft ? ' · RASCUNHO' : '')), r2 = san(`${meta.obra} — ${meta.local || ''}`);
