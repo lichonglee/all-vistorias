@@ -1,5 +1,9 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.31 · 14/12/2026
+
+- Corrige a captura de fotos com prévia direta da câmera do navegador, mantendo a opção de abrir a câmera nativa e a importação pela galeria.
+
 ## 1.0.30 · 14/12/2026
 
 - Ajusta os PDFs para apresentar as fotos ampliadas em sequência, sem forçar uma página para cada imagem; mantém a proporção e quebra a página apenas quando necessário.
