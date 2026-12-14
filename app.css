@@ -105,3 +105,18 @@ table{font-size:15px}th{font-size:13px}
 .ed-row i.on{border-color:#fff;box-shadow:0 0 0 3px var(--a)}
 .ed-hint{text-align:center;font-size:14px;color:#cdd7ee;min-height:20px}
 .numb{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:#E02020;color:#fff;flex:none}
+
+/* Vídeos e revisão prévia do relatório */
+.media-list{display:grid;gap:10px;margin-top:10px}
+.media-video{width:100%;max-height:240px;aspect-ratio:16/9;object-fit:contain;background:#172033;border-radius:10px}
+.media-card{min-width:0}
+.media-card b{overflow-wrap:anywhere}
+.carousel-image{width:100%;max-height:48vh;object-fit:contain;background:#eef1f6;border-radius:10px;display:block}
+.carousel-controls{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin:10px 0}
+.carousel-controls button:last-child{justify-self:end}
+.carousel-position{text-align:center;font-weight:700;white-space:nowrap}
+.preview-videos{display:grid;gap:12px}
+.preview-video{width:100%;max-height:38vh;aspect-ratio:16/9;object-fit:contain;background:#172033;border-radius:10px}
+.media-error{color:#9b2c2c;background:#fff3f3;border-radius:8px;padding:8px;font-size:.9rem}
+@media(min-width:760px){.modal{align-items:center}.sheet{border-radius:20px;max-height:88vh}.carousel-image{max-height:45vh}}
+@media(max-width:420px){.carousel-controls{grid-template-columns:1fr auto 1fr;gap:4px}.carousel-controls .btn{padding:9px 8px;font-size:.85rem}}

@@ -1,19 +1,27 @@
 /* ALL Vistorias — camada de dados local (IndexedDB). Tudo fica no próprio aparelho. */
 const DB = (() => {
   let db;
-  const NAME = 'all-vistorias', VER = 1;
+  const NAME = 'all-vistorias', VER = 2;
   function open() {
     return new Promise((res, rej) => {
       const r = indexedDB.open(NAME, VER);
       r.onupgradeneeded = e => {
         const d = e.target.result;
-        d.createObjectStore('obras', { keyPath: 'id' });
-        d.createObjectStore('vistorias', { keyPath: 'id' }).createIndex('obraId', 'obraId');
-        d.createObjectStore('fotos', { keyPath: 'id' }).createIndex('vistoriaId', 'vistoriaId');
-        d.createObjectStore('emissoes', { keyPath: 'id' }).createIndex('vistoriaId', 'vistoriaId');
-        d.createObjectStore('settings', { keyPath: 'key' });
+        const ensure = (name, key, index) => {
+          const store = d.objectStoreNames.contains(name)
+            ? e.target.transaction.objectStore(name)
+            : d.createObjectStore(name, { keyPath: key });
+          if (index && !store.indexNames.contains(index)) store.createIndex(index, index);
+        };
+        ensure('obras', 'id');
+        ensure('vistorias', 'id', 'obraId');
+        ensure('fotos', 'id', 'vistoriaId');
+        ensure('videos', 'id', 'vistoriaId');
+        ensure('emissoes', 'id', 'vistoriaId');
+        ensure('settings', 'key');
       };
-      r.onsuccess = () => { db = r.result; res(); };
+      r.onblocked = () => { if (typeof window !== 'undefined') window.alert('Feche as outras abas do ALL Vistorias e recarregue esta página para atualizar o armazenamento.'); };
+      r.onsuccess = () => { db = r.result; db.onversionchange = () => db.close(); res(); };
       r.onerror = () => rej(r.error);
     });
   }
@@ -27,10 +35,22 @@ const DB = (() => {
     put: (s, o) => w(st(s, 'readwrite').put(o)),
     del: (s, id) => w(st(s, 'readwrite').delete(id)),
     by: (s, idx, v) => w(st(s).index(idx).getAll(v)),
+    putBatch(entries) {
+      return new Promise((resolve, reject) => {
+        if (!entries.length) return resolve();
+        const names = [...new Set(entries.map(x => x.store))];
+        const tx = db.transaction(names, 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('Falha na gravação.'));
+        tx.onabort = () => reject(tx.error || new Error('Gravação cancelada.'));
+        for (const x of entries) tx.objectStore(x.store).put(x.value);
+      });
+    },
     async getSetting(k, def) { const r = await w(st('settings').get(k)); return r ? r.value : def; },
     setSetting: (k, value) => w(st('settings', 'readwrite').put({ key: k, value })),
     async delVistoria(id) {
       for (const f of await this.by('fotos', 'vistoriaId', id)) await this.del('fotos', f.id);
+      for (const v of await this.by('videos', 'vistoriaId', id)) await this.del('videos', v.id);
       await this.del('vistorias', id);
     },
     async delObra(id) {
