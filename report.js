@@ -380,7 +380,7 @@ const Rep = (() => {
     const total = pages.length;
     pages.forEach((pg, i) => {
       const { width: pageW, height: pageH } = pg.getSize(), pageCW = pageW - 2 * ML;
-      if (meta.draft) { const t = 'RASCUNHO'; pg.drawText(t, { x: pageW * 0.22, y: pageH * 0.28, size: 96, font: FB, color: L.rgb(0.93, 0.85, 0.85), rotate: L.degrees(45), opacity: 0.55 }); }
+      if (meta.draft && !meta.photosOnly) { const t = 'RASCUNHO'; pg.drawText(t, { x: pageW * 0.22, y: pageH * 0.28, size: 96, font: FB, color: L.rgb(0.93, 0.85, 0.85), rotate: L.degrees(45), opacity: 0.55 }); }
       if (pg !== coverPage && !meta.photosOnly) {
         const lh = 24, lw = lh * logo.w / logo.h;
         pg.drawImage(logoImg, { x: ML, y: pageH - 38 - lh, width: lw, height: lh });
