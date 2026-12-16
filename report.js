@@ -381,7 +381,7 @@ const Rep = (() => {
     pages.forEach((pg, i) => {
       const { width: pageW, height: pageH } = pg.getSize(), pageCW = pageW - 2 * ML;
       if (meta.draft && !meta.photosOnly) { const t = 'RASCUNHO'; pg.drawText(t, { x: pageW * 0.22, y: pageH * 0.28, size: 96, font: FB, color: L.rgb(0.93, 0.85, 0.85), rotate: L.degrees(45), opacity: 0.55 }); }
-      if (pg !== coverPage && !meta.photosOnly) {
+      if (pg !== coverPage) {
         const lh = 24, lw = lh * logo.w / logo.h;
         pg.drawImage(logoImg, { x: ML, y: pageH - 38 - lh, width: lw, height: lh });
         const r1 = san(`${meta.titulo} · ${meta.numero} · Rev. ${meta.rev}` + (meta.draft ? ' · RASCUNHO' : '')), r2 = san(`${meta.obra} — ${meta.local || ''}`);
@@ -390,9 +390,11 @@ const Rep = (() => {
         pg.drawText(r2s === r2 ? r2 : r2s + '…', { x: ML + pageCW - F.widthOfTextAtSize(r2s === r2 ? r2 : r2s + '…', 8), y: pageH - 55, size: 8, font: F, color: hex(MUTED) });
         pg.drawLine({ start: { x: ML, y: pageH - 64 }, end: { x: ML + pageCW, y: pageH - 64 }, thickness: 1.6, color: hex(BLUE) });
         const ft = san(`${S.empresa.nome} · CNPJ ${S.empresa.cnpj} · ${S.empresa.endereco}`), pn = `Página ${i + 1} de ${total}`;
+        if (!meta.photosOnly) {
         pg.drawLine({ start: { x: ML, y: 46 }, end: { x: ML + pageCW, y: 46 }, thickness: 0.6, color: hex(LINE) });
         pg.drawText(ft, { x: (pageW - F.widthOfTextAtSize(ft, 7)) / 2, y: 36, size: 7, font: F, color: hex(MUTED) });
         pg.drawText(pn, { x: (pageW - F.widthOfTextAtSize(pn, 7.5)) / 2, y: 25, size: 7.5, font: F, color: hex(MUTED) });
+        }
       }
     });
     return new Blob([await pdf.save()], { type: 'application/pdf' });
