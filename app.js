@@ -96,8 +96,9 @@ function getPos() {
 /* ---------- fotos ---------- */
 let cap = { vid: null, pos: null, then: null };
 function startCapture(vid, kind) {
-  cap = { vid, pos: kind === 'cam' ? getPos() : Promise.resolve(null), kind, t0: Date.now() };
+  cap = { vid, pos: Promise.resolve(null), kind, t0: Date.now() };
   (kind === 'cam' ? $('#camIn') : $('#galIn')).click();
+  if (kind === 'cam') cap.pos = getPos();
 }
 async function drawStamp(ctx, w, h, lines) {
   const fs = Math.max(13, Math.round(w * 0.021)), lh = Math.round(fs * 1.35), bh = lh * lines.length + Math.round(fs * 0.9);
