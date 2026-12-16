@@ -1,5 +1,11 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.34 · 16/12/2026
+
+- A captura de fotos abre primeiro a câmera e aguarda a localização antes de salvar; tenta novamente o GPS quando necessário.
+- Permite girar o vídeo na tela de conferência e salva o arquivo com a rotação escolhida.
+- Grava vídeos com áudio e preserva a orientação em pé ou deitado do celular.
+
 ## 1.0.33 · 16/12/2026
 
 - Aguarda a resolução da localização e tenta obter o GPS novamente antes de salvar fotos capturadas pela câmera.

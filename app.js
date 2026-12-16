@@ -86,30 +86,17 @@ async function loadLogo() {
   const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' })); logo = { bytes, w: bmp.width, h: bmp.height };
 }
 async function touchV(v) { v.updatedAt = Date.now(); await DB.put('vistorias', v); }
-function getPos() {
+function getPos(timeoutMs = 12000) {
   return new Promise(res => {
     if (!navigator.geolocation) return res(null);
-    navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }), () => res(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 });
+    navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }), () => res(null), { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 });
   });
 }
 
 /* ---------- fotos ---------- */
 let cap = { vid: null, pos: null, then: null };
-const GEO_WAIT_MS = 15000;
-const geoState = async () => { try { return (await navigator.permissions.query({ name: 'geolocation' })).state; } catch { return 'unknown'; } };
-const geoDecision = () => new Promise(resolve => {
-  try {
-    navigator.permissions.query({ name: 'geolocation' }).then(permission => {
-      if (permission.state !== 'prompt') return resolve(permission.state);
-      const timer = setTimeout(() => { permission.onchange = null; resolve('prompt'); }, 30000);
-      permission.onchange = () => {
-        if (permission.state !== 'prompt') { clearTimeout(timer); permission.onchange = null; resolve(permission.state); }
-      };
-    }, () => resolve('unknown'));
-  } catch { resolve('unknown'); }
-});
 function startCapture(vid, kind) {
-  cap = { vid, pos: kind === 'cam' ? getPos() : Promise.resolve(null), kind, t0: Date.now() };
+  cap = { vid, pos: Promise.resolve(null), kind, t0: Date.now() };
   (kind === 'cam' ? $('#camIn') : $('#galIn')).click();
 }
 async function drawStamp(ctx, w, h, lines) {
@@ -140,13 +127,15 @@ async function addPhotos(files, kind) {
   const v = await DB.get('vistorias', cap.vid); if (!v) return;
   let pos = null;
   if (kind === 'cam') {
-    toast('Obtendo localização…', 90000);
-    if ((await geoState()) === 'prompt') await Promise.race([geoDecision(), cap.pos.then(p => p || new Promise(() => {}))]);
-    const deadline = new Promise(resolve => setTimeout(() => resolve(null), GEO_WAIT_MS));
-    pos = await Promise.race([cap.pos, deadline]);
-    if (!pos && (await geoState()) !== 'denied') pos = await Promise.race([getPos(), deadline]);
-    if (!pos) toast('Sem GPS: a foto será salva sem coordenadas. Verifique a permissão de localização.', 4500);
-  } else pos = await cap.pos;
+    toast('Aguardando GPS antes de salvar a foto…', 90000);
+    pos = await getPos(15000);
+    if (!pos) {
+      let permission = 'unknown';
+      try { permission = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch {}
+      if (permission !== 'denied') pos = await getPos(15000);
+    }
+    if (!pos) toast('Sem GPS: a foto será salva sem coordenadas. Verifique a permissão ou o sinal de localização.', 5000);
+  }
   try {
     const rows = [];
     for (const file of files) {
@@ -210,6 +199,78 @@ function startVideoCapture(vid, kind) {
   if (kind === 'camera') { recordVideo(); return; }
   $('#vidGalIn').click();
 }
+async function rotateVideoBlob(blob, degrees) {
+  const url = URL.createObjectURL(blob), video = document.createElement('video');
+  video.preload = 'auto'; video.playsInline = true; video.src = url;
+  const waitFor = (eventName) => new Promise((resolve, reject) => {
+    video.addEventListener(eventName, resolve, { once: true });
+    video.addEventListener('error', () => reject(new Error('Não foi possível ler o vídeo para girá-lo.')), { once: true });
+  });
+  try {
+    await waitFor('loadedmetadata');
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) throw new Error('O vídeo não tem dimensões válidas.');
+    if (!HTMLCanvasElement.prototype.captureStream) throw new Error('Este navegador não consegue aplicar a rotação ao vídeo.');
+    const swap = degrees % 180 !== 0, canvas = document.createElement('canvas');
+    canvas.width = swap ? vh : vw; canvas.height = swap ? vw : vh;
+    const ctx = canvas.getContext('2d');
+    const canvasStream = canvas.captureStream(30), tracks = [...canvasStream.getVideoTracks()];
+    let audioContext = null, audioSource = null;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        audioContext = new AudioCtx();
+        const dest = audioContext.createMediaStreamDestination();
+        audioSource = audioContext.createMediaElementSource(video);
+        audioSource.connect(dest);
+        await audioContext.resume();
+        tracks.push(...dest.stream.getAudioTracks());
+      } else {
+        const captured = video.captureStream?.() || video.mozCaptureStream?.();
+        if (captured) tracks.push(...captured.getAudioTracks());
+      }
+    } catch {
+      const captured = video.captureStream?.() || video.mozCaptureStream?.();
+      if (captured) tracks.push(...captured.getAudioTracks());
+    }
+    const output = new MediaStream(tracks);
+    const sourceMime = (blob.type || '').split(';')[0];
+    const choices = sourceMime.includes('mp4')
+      ? ['video/mp4', 'video/webm;codecs=vp9', 'video/webm']
+      : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+    const outputMime = choices.find(type => MediaRecorder.isTypeSupported?.(type)) || '';
+    const rec = new MediaRecorder(output, { ...(outputMime ? { mimeType: outputMime } : {}), videoBitsPerSecond: 6000000 });
+    return await new Promise((resolve, reject) => {
+      let raf = 0, settled = false, chunks = [];
+      const draw = () => {
+        if (video.readyState >= 2) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.save(); ctx.translate(canvas.width / 2, canvas.height / 2); ctx.rotate(degrees * Math.PI / 180);
+          ctx.drawImage(video, -vw / 2, -vh / 2, vw, vh); ctx.restore();
+        }
+        if (!settled) raf = requestAnimationFrame(draw);
+      };
+      const finish = (err, result) => {
+        if (settled) return; settled = true; cancelAnimationFrame(raf);
+        try { if (rec.state !== 'inactive') rec.stop(); } catch {}
+        tracks.forEach(track => track.stop());
+        if (audioSource) try { audioSource.disconnect(); } catch {}
+        if (audioContext) audioContext.close().catch(() => {});
+        video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url);
+        if (err) reject(err); else resolve(result);
+      };
+      rec.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
+      rec.onerror = () => finish(new Error('Falha ao girar o vídeo.'));
+      rec.onstop = () => finish(null, new Blob(chunks, { type: rec.mimeType || outputMime || sourceMime || 'video/webm' }));
+      video.onended = () => { try { if (rec.state === 'recording') rec.stop(); } catch {} };
+      rec.start(250); draw();
+      video.play().catch(() => finish(new Error('O navegador não permitiu processar o vídeo para girá-lo.')));
+      setTimeout(() => { if (!settled) finish(new Error('O processamento do vídeo demorou demais.')); }, ((video.duration || 30) + 15) * 1000);
+    });
+  } catch (err) {
+    video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); throw err;
+  }
+}
 async function recordVideo() {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
     toast('A gravação direta não está disponível neste navegador. Vou abrir a câmera do aparelho.', 4500);
@@ -226,14 +287,14 @@ async function recordVideo() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
-      audio: false
+      audio: true
     });
   } catch {
-    toast('Não foi possível abrir a câmera. Verifique a permissão do navegador e tente novamente.', 5000);
+    toast('Não foi possível abrir câmera e microfone. Verifique as permissões do navegador e tente novamente.', 5000);
     return;
   }
   const el = modal(
-    '<h2>Gravar vídeo</h2><p class="mut small">Sem som, até 30 segundos. O vídeo mantém a orientação do celular, em pé ou deitado.</p>' +
+    '<h2>Gravar vídeo</h2><p class="mut small">Com som, até 30 segundos. O vídeo mantém a orientação do celular, em pé ou deitado.</p>' +
     '<video id="vrec-live" class="media-video" autoplay muted playsinline aria-label="Prévia da câmera"></video>' +
     '<div class="row sp" style="margin-top:8px"><b id="vrec-time">00:00 / 00:30</b><span class="mut small" id="vrec-status">Pronto para gravar</span></div>' +
     '<div class="row wrap" style="margin-top:10px"><button class="btn grow" id="vrec-start">● Gravar</button>' +
@@ -248,13 +309,28 @@ async function recordVideo() {
     clearInterval(timer); stopStream();
     if (!blob.size) { toast('A gravação ficou vazia. Tente novamente.', 4500); closeModal(); return; }
     resultUrl = URL.createObjectURL(blob);
-    el.innerHTML = '<h2>Conferir o vídeo</h2><video controls playsinline src="' + resultUrl + '" style="width:100%;border-radius:10px;background:#000;max-height:50vh"></video>' +
-      '<p class="mut small">' + Math.round(durationS) + ' s · ' + (blob.size / 1048576).toFixed(1) + ' MB · sem som</p>' +
+    el.innerHTML = '<h2>Conferir o vídeo</h2>' +
+      '<div style="width:100%;height:min(50vh,360px);display:flex;align-items:center;justify-content:center;overflow:hidden;background:#000;border-radius:10px">' +
+      '<video id="vrec-review" controls playsinline src="' + resultUrl + '" style="width:100%;max-height:50vh;object-fit:contain;transform-origin:center center"></video></div>' +
+      '<p class="mut small">' + Math.round(durationS) + ' s · ' + (blob.size / 1048576).toFixed(1) + ' MB · com som</p>' +
+      '<div class="row wrap" style="margin-top:10px"><button class="btn sec grow" id="vrec-rotate">↻ Girar 90°</button><span class="mut small" id="vrec-angle">Rotação: 0°</span></div>' +
       '<div class="row" style="margin-top:10px"><button class="btn grow" id="vrec-use">Usar este vídeo</button><button class="btn sec" id="vrec-again">Gravar de novo</button></div>' +
       '<button class="btn ghost block" id="vrec-discard" style="margin-top:8px">Descartar</button>';
-    el.querySelector('#vrec-use').onclick = async () => {
-      const mimeType = blob.type || 'video/webm', ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
-      const file = new File([blob], 'camera_' + Date.now() + '.' + ext, { type: mimeType, lastModified: Date.now() });
+    const review = el.querySelector('#vrec-review'), use = el.querySelector('#vrec-use');
+    let degrees = 0;
+    const applyPreviewRotation = () => {
+      review.style.transform = 'rotate(' + degrees + 'deg)';
+      review.style.width = degrees % 180 ? 'min(48vh,100%)' : '100%';
+      el.querySelector('#vrec-angle').textContent = 'Rotação: ' + degrees + '°';
+    };
+    el.querySelector('#vrec-rotate').onclick = () => { degrees = (degrees + 90) % 360; applyPreviewRotation(); };
+    use.onclick = async () => {
+      use.disabled = true; use.textContent = degrees ? 'Girando e salvando…' : 'Salvando…';
+      let finalBlob = blob;
+      try { if (degrees) finalBlob = await rotateVideoBlob(blob, degrees); }
+      catch (err) { use.disabled = false; use.textContent = 'Usar este vídeo'; toast(err.message, 6000); return; }
+      const mimeType = finalBlob.type || 'video/webm', ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+      const file = new File([finalBlob], 'camera_' + Date.now() + '.' + ext, { type: mimeType, lastModified: Date.now() });
       if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = null; closeModal();
       try { await addVideos([file], 'camera'); } catch (err) { toast(err.message, 6000); }
     };
@@ -644,7 +720,7 @@ async function vVistoria(view, id) {
       <p class="mut small">Cada foto recebe data, hora e coordenadas GPS do momento do registro${S.carimbo ? ', também gravadas na própria imagem' : ''}. Vídeos não recebem carimbo nem localização. Permita a localização quando o aparelho pedir.</p>
       <div class="photos">${fotos.map((f, i) => `<div class="ph" data-p="${f.id}"><img src="${urlOf(f)}" loading="lazy" alt="Foto ${i + 1}"><b>${pad(i + 1)}</b><span class="gps">${f.lat != null ? '📍' : '—'}</span></div>`).join('')}</div>
       ${fotos.length ? '' : '<div class="empty">Nenhuma foto ainda.</div>'}
-      <hr><h3>Vídeos (${videos.length})</h3><p class="mut small">Grave vídeos sem som de até 30 segundos pela câmera do app; a orientação segue a posição do celular. Ou escolha vídeos da galeria. Limites: 40 MB por arquivo e 100 MB por vistoria. Os arquivos ficam neste aparelho e entram no backup; formatos sem suporte de reprodução continuam armazenados para exportação.</p>
+      <hr><h3>Vídeos (${videos.length})</h3><p class="mut small">Grave vídeos com som de até 30 segundos pela câmera do app; a orientação segue a posição do celular. Ou escolha vídeos da galeria. Limites: 40 MB por arquivo e 100 MB por vistoria. Os arquivos ficam neste aparelho e entram no backup; formatos sem suporte de reprodução continuam armazenados para exportação.</p>
       <div class="row wrap"><button class="btn grow" id="vcam">🎥 Gravar vídeo (até 30 s)</button><button class="btn sec grow" id="vgal">📁 Escolher vídeo</button></div>
       <div class="media-list">${videos.map((x, i) => `<div class="card media-card"><video class="media-video" src="${videoUrlOf(x)}" controls playsinline preload="metadata" aria-label="Vídeo ${i + 1}: ${esc(x.nome)}"></video><b>${esc(x.nome)}</b><div class="mut small">${Rep.fTs(x.ts)} · ${((x.size || x.blob.size) / 1048576).toFixed(1)} MB · ${esc(x.descricao || 'Sem descrição')}</div><button class="btn sec sm" data-v="${x.id}" style="margin-top:8px">Descrição e opções</button></div>`).join('')}</div>
       ${videos.length ? '' : '<div class="empty">Nenhum vídeo registrado.</div>'}`;
@@ -952,7 +1028,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.33 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.34 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };
