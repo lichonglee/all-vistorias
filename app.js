@@ -53,7 +53,7 @@ function modal(html, onclose) {
   const m = $('#modal'); m.innerHTML = `<div class="sheet">${html}</div>`; m.hidden = false;
   m.onclick = e => { if (e.target === m) closeModal(); }; m._close = onclose; return m.firstChild;
 }
-function closeModal() { const m = $('#modal'); m.hidden = true; m.innerHTML = ''; if (m._close) m._close(); m._close = null; }
+function closeModal() { const m = $('#modal'); m.classList.remove('camera-fullscreen'); m.hidden = true; m.innerHTML = ''; if (m._close) m._close(); m._close = null; }
 const confirmar = msg => Promise.resolve(window.confirm(msg));
 function setTitle(t, back) { $('#title').textContent = t; const b = $('#back'); b.hidden = !back; b.onclick = () => { location.hash = back; }; }
 function setNav(n) { document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('on', a.dataset.nav === n)); }
@@ -293,14 +293,17 @@ async function recordVideo() {
     toast('Não foi possível abrir câmera e microfone. Verifique as permissões do navegador e tente novamente.', 5000);
     return;
   }
+  let reviewResize = null;
   const el = modal(
-    '<h2>Gravar vídeo</h2><p class="mut small">Com som, até 30 segundos. O vídeo mantém a orientação do celular, em pé ou deitado.</p>' +
-    '<video id="vrec-live" class="media-video" autoplay muted playsinline aria-label="Prévia da câmera"></video>' +
-    '<div class="row sp" style="margin-top:8px"><b id="vrec-time">00:00 / 00:30</b><span class="mut small" id="vrec-status">Pronto para gravar</span></div>' +
+    '<div class="camera-head"><button class="btn ghost sm" id="vrec-cancel">Cancelar</button><b>Gravar vídeo</b><span></span></div>' +
+    '<div class="camera-stage"><video id="vrec-live" autoplay muted playsinline aria-label="Prévia da câmera"></video></div>' +
+    '<div class="camera-controls"><p class="camera-note">Com som, até 30 segundos. A imagem acompanha a posição do celular, em pé ou deitado.</p>' +
+    '<div class="row sp"><b id="vrec-time">00:00 / 00:30</b><span class="mut small" id="vrec-status">Pronto para gravar</span></div>' +
     '<div class="row wrap" style="margin-top:10px"><button class="btn grow" id="vrec-start">● Gravar</button>' +
-    '<button class="btn sec grow" id="vrec-stop" hidden>■ Parar</button><button class="btn ghost" id="vrec-cancel">Cancelar</button></div>',
-    () => { closed = true; stopStream(); if (resultUrl) URL.revokeObjectURL(resultUrl); }
+    '<button class="btn sec grow" id="vrec-stop" hidden>■ Parar</button></div></div>',
+    () => { closed = true; if (reviewResize) window.removeEventListener('resize', reviewResize); stopStream(); if (resultUrl) URL.revokeObjectURL(resultUrl); }
   );
+  $('#modal').classList.add('camera-fullscreen');
   const preview = el.querySelector('#vrec-live'); preview.srcObject = stream;
   try { await preview.play(); } catch {}
   const start = el.querySelector('#vrec-start'), stop = el.querySelector('#vrec-stop');
@@ -309,20 +312,23 @@ async function recordVideo() {
     clearInterval(timer); stopStream();
     if (!blob.size) { toast('A gravação ficou vazia. Tente novamente.', 4500); closeModal(); return; }
     resultUrl = URL.createObjectURL(blob);
-    el.innerHTML = '<h2>Conferir o vídeo</h2>' +
-      '<div style="width:100%;height:min(50vh,360px);display:flex;align-items:center;justify-content:center;overflow:hidden;background:#000;border-radius:10px">' +
-      '<video id="vrec-review" controls playsinline src="' + resultUrl + '" style="width:100%;max-height:50vh;object-fit:contain;transform-origin:center center"></video></div>' +
-      '<p class="mut small">' + Math.round(durationS) + ' s · ' + (blob.size / 1048576).toFixed(1) + ' MB · com som</p>' +
-      '<div class="row wrap" style="margin-top:10px"><button class="btn sec grow" id="vrec-rotate">↻ Girar 90°</button><span class="mut small" id="vrec-angle">Rotação: 0°</span></div>' +
+    el.innerHTML = '<div class="camera-head"><button class="btn ghost sm" id="vrec-cancel">Fechar</button><b>Conferir vídeo</b><span></span></div>' +
+      '<div class="camera-stage"><video id="vrec-review" controls playsinline src="' + resultUrl + '" aria-label="Conferir vídeo gravado"></video></div>' +
+      '<div class="camera-controls"><p class="camera-note">' + Math.round(durationS) + ' s · ' + (blob.size / 1048576).toFixed(1) + ' MB · com som</p>' +
+      '<div class="row wrap"><button class="btn sec grow" id="vrec-rotate">↻ Girar 90°</button><span class="mut small" id="vrec-angle">Rotação: 0°</span></div>' +
       '<div class="row" style="margin-top:10px"><button class="btn grow" id="vrec-use">Usar este vídeo</button><button class="btn sec" id="vrec-again">Gravar de novo</button></div>' +
-      '<button class="btn ghost block" id="vrec-discard" style="margin-top:8px">Descartar</button>';
-    const review = el.querySelector('#vrec-review'), use = el.querySelector('#vrec-use');
+      '<button class="btn ghost block" id="vrec-discard" style="margin-top:8px">Descartar</button></div>';
+    const review = el.querySelector('#vrec-review'), use = el.querySelector('#vrec-use'), stage = el.querySelector('.camera-stage');
     let degrees = 0;
     const applyPreviewRotation = () => {
+      const width = stage.clientWidth, height = stage.clientHeight;
+      review.style.width = (degrees % 180) ? height + 'px' : width + 'px';
+      review.style.height = (degrees % 180) ? width + 'px' : height + 'px';
       review.style.transform = 'rotate(' + degrees + 'deg)';
-      review.style.width = degrees % 180 ? 'min(48vh,100%)' : '100%';
       el.querySelector('#vrec-angle').textContent = 'Rotação: ' + degrees + '°';
     };
+    reviewResize = applyPreviewRotation; window.addEventListener('resize', reviewResize); applyPreviewRotation();
+    el.querySelector('#vrec-cancel').onclick = closeModal;
     el.querySelector('#vrec-rotate').onclick = () => { degrees = (degrees + 90) % 360; applyPreviewRotation(); };
     use.onclick = async () => {
       use.disabled = true; use.textContent = degrees ? 'Girando e salvando…' : 'Salvando…';
@@ -1028,7 +1034,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.35 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.36 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };

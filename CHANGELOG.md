@@ -1,5 +1,10 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.36 · 16/12/2026
+
+- Expande a prévia de gravação e conferência de vídeo para tela inteira, com controles na faixa inferior.
+- Mantém a captura de fotos pela câmera nativa do celular em tela inteira.
+
 ## 1.0.35 · 16/12/2026
 
 - Corrige o retorno da câmera e da galeria: as fotos selecionadas agora são recebidas e encaminhadas ao salvamento.
