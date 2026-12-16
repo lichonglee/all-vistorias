@@ -97,49 +97,7 @@ function getPos() {
 let cap = { vid: null, pos: null, then: null };
 function startCapture(vid, kind) {
   cap = { vid, pos: kind === 'cam' ? getPos() : Promise.resolve(null), kind, t0: Date.now() };
-  if (kind === 'cam') { cameraPhotoSheet(vid); return; }
-  $('#galIn').click();
-}
-async function cameraPhotoSheet(vid) {
-  if (!navigator.mediaDevices?.getUserMedia) { $('#camIn').click(); return; }
-  let stream = null, cancelled = false, player = null;
-  const el = modal(`<h2>Capturar foto</h2>
-    <video id="camera-live" class="media-video" autoplay muted playsinline aria-label="Prévia da câmera"></video>
-    <p class="mut small" id="camera-status">Aguardando acesso à câmera…</p>
-    <div class="row wrap"><button class="btn grow" id="camera-shot" disabled>Capturar foto</button><button class="btn sec grow" id="camera-native">Usar câmera do aparelho</button><button class="btn ghost" id="camera-cancel">Cancelar</button></div>`, () => {
-      cancelled = true; player?.pause(); player?.srcObject && (player.srcObject = null); stream?.getTracks().forEach(t => t.stop());
-    });
-  player = el.querySelector('#camera-live');
-  el.querySelector('#camera-cancel').onclick = closeModal;
-  el.querySelector('#camera-native').onclick = () => { closeModal(); $('#camIn').click(); };
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
-    if (cancelled) { stream.getTracks().forEach(t => t.stop()); return; }
-    player.srcObject = stream;
-    await player.play();
-    el.querySelector('#camera-status').textContent = 'Enquadre a imagem e toque em Capturar foto.';
-    el.querySelector('#camera-shot').disabled = false;
-    el.querySelector('#camera-shot').onclick = async e => {
-      const button = e.currentTarget; button.disabled = true; button.textContent = 'Salvando…';
-      try {
-        const w = player.videoWidth, h = player.videoHeight;
-        if (!w || !h) throw new Error('A câmera ainda não forneceu uma imagem. Aguarde e tente novamente.');
-        const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
-        canvas.getContext('2d').drawImage(player, 0, 0, w, h);
-        const blob = await new Promise((resolve, reject) => canvas.toBlob(x => x ? resolve(x) : reject(new Error('Falha ao capturar a imagem.')), 'image/jpeg', 0.94));
-        const file = new File([blob], `camera_${Date.now()}.jpg`, { type: 'image/jpeg', lastModified: Date.now() });
-        closeModal();
-        await addPhotos([file], 'cam');
-      } catch (err) { button.disabled = false; button.textContent = 'Capturar foto'; toast(err.message, 4500); }
-    };
-  } catch (err) {
-    if (cancelled) return;
-    el.querySelector('#camera-status').textContent = err.name === 'NotAllowedError'
-      ? 'A permissão da câmera foi negada. Permita a câmera nas configurações do navegador ou use a câmera do aparelho.'
-      : 'Não foi possível abrir a prévia da câmera. Tente a câmera do aparelho ou importe pela galeria.';
-    el.querySelector('#camera-shot').disabled = true;
-    console.warn('getUserMedia falhou; a opção de câmera nativa permanece disponível.', err);
-  }
+  (kind === 'cam' ? $('#camIn') : $('#galIn')).click();
 }
 async function drawStamp(ctx, w, h, lines) {
   const fs = Math.max(13, Math.round(w * 0.021)), lh = Math.round(fs * 1.35), bh = lh * lines.length + Math.round(fs * 0.9);
@@ -842,7 +800,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.31 · 14/12/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.30 · 14/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };
