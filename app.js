@@ -95,10 +95,22 @@ function getPos() {
 
 /* ---------- fotos ---------- */
 let cap = { vid: null, pos: null, then: null };
+const GEO_WAIT_MS = 15000;
+const geoState = async () => { try { return (await navigator.permissions.query({ name: 'geolocation' })).state; } catch { return 'unknown'; } };
+const geoDecision = () => new Promise(resolve => {
+  try {
+    navigator.permissions.query({ name: 'geolocation' }).then(permission => {
+      if (permission.state !== 'prompt') return resolve(permission.state);
+      const timer = setTimeout(() => { permission.onchange = null; resolve('prompt'); }, 30000);
+      permission.onchange = () => {
+        if (permission.state !== 'prompt') { clearTimeout(timer); permission.onchange = null; resolve(permission.state); }
+      };
+    }, () => resolve('unknown'));
+  } catch { resolve('unknown'); }
+});
 function startCapture(vid, kind) {
-  cap = { vid, pos: Promise.resolve(null), kind, t0: Date.now() };
+  cap = { vid, pos: kind === 'cam' ? getPos() : Promise.resolve(null), kind, t0: Date.now() };
   (kind === 'cam' ? $('#camIn') : $('#galIn')).click();
-  if (kind === 'cam') cap.pos = getPos();
 }
 async function drawStamp(ctx, w, h, lines) {
   const fs = Math.max(13, Math.round(w * 0.021)), lh = Math.round(fs * 1.35), bh = lh * lines.length + Math.round(fs * 0.9);
@@ -126,8 +138,15 @@ async function ensureStorage(bytes) {
 }
 async function addPhotos(files, kind) {
   const v = await DB.get('vistorias', cap.vid); if (!v) return;
-  const pos = await cap.pos;
-  if (kind === 'cam' && !pos) toast('Sem GPS: a foto foi salva sem coordenadas. Verifique a permissão de localização.', 4200);
+  let pos = null;
+  if (kind === 'cam') {
+    toast('Obtendo localização…', 90000);
+    if ((await geoState()) === 'prompt') await Promise.race([geoDecision(), cap.pos.then(p => p || new Promise(() => {}))]);
+    const deadline = new Promise(resolve => setTimeout(() => resolve(null), GEO_WAIT_MS));
+    pos = await Promise.race([cap.pos, deadline]);
+    if (!pos && (await geoState()) !== 'denied') pos = await Promise.race([getPos(), deadline]);
+    if (!pos) toast('Sem GPS: a foto será salva sem coordenadas. Verifique a permissão de localização.', 4500);
+  } else pos = await cap.pos;
   try {
     const rows = [];
     for (const file of files) {
@@ -197,9 +216,9 @@ async function recordVideo() {
     $('#vidCamIn').click();
     return;
   }
-  let stream = null, recorder = null, chunks = [], timer = null, raf = 0, started = 0, rot = 0, recording = false, closed = false, resultUrl = null;
+  let stream = null, recorder = null, chunks = [], timer = null, started = 0, closed = false, resultUrl = null;
   const stopStream = () => {
-    clearInterval(timer); cancelAnimationFrame(raf);
+    clearInterval(timer);
     try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch {}
     if (stream) stream.getTracks().forEach(track => track.stop());
     stream = null;
@@ -209,39 +228,24 @@ async function recordVideo() {
       video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
       audio: false
     });
-  } catch (err) {
+  } catch {
     toast('Não foi possível abrir a câmera. Verifique a permissão do navegador e tente novamente.', 5000);
     return;
   }
   const el = modal(
-    '<h2>Gravar vídeo</h2><p class="mut small">Gravação sem som, até 30 segundos. Gire a imagem antes de gravar, se precisar.</p>' +
-    '<video id="vrec-source" autoplay muted playsinline aria-hidden="true" style="display:none"></video>' +
-    '<canvas id="vrec-live" style="width:100%;border-radius:10px;background:#000;max-height:50vh;object-fit:contain"></canvas>' +
+    '<h2>Gravar vídeo</h2><p class="mut small">Sem som, até 30 segundos. O vídeo mantém a orientação do celular, em pé ou deitado.</p>' +
+    '<video id="vrec-live" class="media-video" autoplay muted playsinline aria-label="Prévia da câmera"></video>' +
     '<div class="row sp" style="margin-top:8px"><b id="vrec-time">00:00 / 00:30</b><span class="mut small" id="vrec-status">Pronto para gravar</span></div>' +
-    '<div class="row wrap" style="margin-top:10px"><button class="btn sec" id="vrec-rotate" aria-label="Girar a imagem 90 graus">↻ Girar 90°</button>' +
-    '<button class="btn grow" id="vrec-start">● Gravar</button><button class="btn sec grow" id="vrec-stop" hidden>■ Parar</button>' +
-    '<button class="btn ghost" id="vrec-cancel">Cancelar</button></div>',
+    '<div class="row wrap" style="margin-top:10px"><button class="btn grow" id="vrec-start">● Gravar</button>' +
+    '<button class="btn sec grow" id="vrec-stop" hidden>■ Parar</button><button class="btn ghost" id="vrec-cancel">Cancelar</button></div>',
     () => { closed = true; stopStream(); if (resultUrl) URL.revokeObjectURL(resultUrl); }
   );
-  const src = el.querySelector('#vrec-source'); src.srcObject = stream;
-  try { await src.play(); } catch {}
-  const canvas = el.querySelector('#vrec-live'), cx = canvas.getContext('2d');
-  const draw = () => {
-    const vw = src.videoWidth, vh = src.videoHeight;
-    if (vw && vh) {
-      const swap = rot % 180 !== 0, w = swap ? vh : vw, h = swap ? vw : vh;
-      if (!recording && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
-      cx.save(); cx.translate(canvas.width / 2, canvas.height / 2); cx.rotate(rot * Math.PI / 180);
-      cx.drawImage(src, -vw / 2, -vh / 2, vw, vh); cx.restore();
-    }
-    if (!closed) raf = requestAnimationFrame(draw);
-  };
-  raf = requestAnimationFrame(draw);
+  const preview = el.querySelector('#vrec-live'); preview.srcObject = stream;
+  try { await preview.play(); } catch {}
   const start = el.querySelector('#vrec-start'), stop = el.querySelector('#vrec-stop');
-  const rotate = el.querySelector('#vrec-rotate'), status = el.querySelector('#vrec-status'), time = el.querySelector('#vrec-time');
-  rotate.onclick = () => { if (!recording) rot = (rot + 90) % 360; };
+  const status = el.querySelector('#vrec-status'), time = el.querySelector('#vrec-time');
   const showReview = (blob, durationS) => {
-    clearInterval(timer); cancelAnimationFrame(raf); stopStream();
+    clearInterval(timer); stopStream();
     if (!blob.size) { toast('A gravação ficou vazia. Tente novamente.', 4500); closeModal(); return; }
     resultUrl = URL.createObjectURL(blob);
     el.innerHTML = '<h2>Conferir o vídeo</h2><video controls playsinline src="' + resultUrl + '" style="width:100%;border-radius:10px;background:#000;max-height:50vh"></video>' +
@@ -249,29 +253,27 @@ async function recordVideo() {
       '<div class="row" style="margin-top:10px"><button class="btn grow" id="vrec-use">Usar este vídeo</button><button class="btn sec" id="vrec-again">Gravar de novo</button></div>' +
       '<button class="btn ghost block" id="vrec-discard" style="margin-top:8px">Descartar</button>';
     el.querySelector('#vrec-use').onclick = async () => {
-      const mime = blob.type || 'video/webm', ext = mime.includes('mp4') ? 'mp4' : 'webm';
-      const file = new File([blob], 'camera_' + Date.now() + '.' + ext, { type: mime, lastModified: Date.now() });
+      const mimeType = blob.type || 'video/webm', ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+      const file = new File([blob], 'camera_' + Date.now() + '.' + ext, { type: mimeType, lastModified: Date.now() });
       if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = null; closeModal();
       try { await addVideos([file], 'camera'); } catch (err) { toast(err.message, 6000); }
     };
     el.querySelector('#vrec-again').onclick = () => { if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = null; closeModal(); recordVideo(); };
     el.querySelector('#vrec-discard').onclick = closeModal;
   };
-  const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
+  const mimeType = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
     .find(type => MediaRecorder.isTypeSupported?.(type)) || '';
   start.onclick = () => {
     chunks = [];
-    try {
-      const out = canvas.captureStream(30);
-      recorder = new MediaRecorder(out, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 6000000 });
-    } catch { toast('Não foi possível iniciar a gravação neste navegador.', 4500); return; }
-    recording = true; rotate.disabled = true; start.hidden = true; stop.hidden = false; status.textContent = 'Gravando…';
+    try { recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 6000000 }); }
+    catch { toast('Não foi possível iniciar a gravação neste navegador.', 4500); return; }
+    start.hidden = true; stop.hidden = false; status.textContent = 'Gravando…';
     recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
     recorder.onerror = () => { toast('Erro durante a gravação. Tente novamente.', 4500); closeModal(); };
     recorder.onstop = () => {
       if (closed) return;
       const durationS = Math.min(30, (Date.now() - started) / 1000);
-      showReview(new Blob(chunks, { type: recorder.mimeType || mime || 'video/webm' }), durationS);
+      showReview(new Blob(chunks, { type: recorder.mimeType || mimeType || 'video/webm' }), durationS);
     };
     recorder.start(1000); started = Date.now();
     timer = setInterval(() => {
@@ -306,12 +308,53 @@ async function videoSheet(id) {
   };
   el.querySelector('#vc').onclick = closeModal;
 }
+function rotateMarks(marks, degrees) {
+  const turn = (x, y) => degrees === 90 ? [1 - y, x] : degrees === 180 ? [1 - x, 1 - y] : [y, 1 - x];
+  return (marks || []).map(mark => {
+    const next = { ...mark };
+    if (Number.isFinite(mark.x1) && Number.isFinite(mark.y1)) [next.x1, next.y1] = turn(mark.x1, mark.y1);
+    if (Number.isFinite(mark.x2) && Number.isFinite(mark.y2)) [next.x2, next.y2] = turn(mark.x2, mark.y2);
+    return next;
+  });
+}
+async function rotateImageBlob(blob, degrees) {
+  const bmp = await bmpOf(blob), swap = degrees % 180 !== 0;
+  const canvas = document.createElement('canvas');
+  canvas.width = swap ? bmp.height : bmp.width; canvas.height = swap ? bmp.width : bmp.height;
+  const ctx = canvas.getContext('2d'); ctx.translate(canvas.width / 2, canvas.height / 2); ctx.rotate(degrees * Math.PI / 180);
+  ctx.drawImage(bmp, -bmp.width / 2, -bmp.height / 2);
+  const rotated = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.94));
+  if (!rotated) throw new Error('Não foi possível girar esta foto.');
+  return { blob: rotated, w: canvas.width, h: canvas.height };
+}
+async function rotatePhoto(f, degrees) {
+  const fresh = await DB.get('fotos', f.id) || f;
+  const rotateState = async state => {
+    if (state.blob) { const result = await rotateImageBlob(state.blob, degrees); state.blob = result.blob; if ('w' in state) state.w = result.w; if ('h' in state) state.h = result.h; }
+    if (state.base) { const result = await rotateImageBlob(state.base, degrees); state.base = result.blob; }
+    if (state.marks) state.marks = rotateMarks(state.marks, degrees);
+    return state;
+  };
+  await rotateState(fresh);
+  if (fresh.orig) fresh.orig = (await rotateImageBlob(fresh.orig, degrees)).blob;
+  if (fresh.cropBackup) await rotateState(fresh.cropBackup);
+  await DB.put('fotos', fresh); Object.assign(f, fresh);
+  if (urls[f.id]) { URL.revokeObjectURL(urls[f.id]); delete urls[f.id]; }
+  const v = await DB.get('vistorias', f.vistoriaId); if (v) await touchV(v);
+}
+async function setPhotoOrientation(f, orientation) {
+  const bmp = await bmpOf(f.blob), isPortrait = bmp.height >= bmp.width;
+  if ((orientation === 'portrait') === isPortrait) return false;
+  await rotatePhoto(f, 90); return true;
+}
 async function photoSheet(id, fromCam) {
   const f = await DB.get('fotos', id); if (!f) return;
   const all = (await DB.by('fotos', 'vistoriaId', f.vistoriaId)).sort(byTs); const n = all.findIndex(x => x.id === id) + 1;
   const nums = [...new Set((f.marks || []).filter(m => m.t === 'num').map(m => m.n))].sort((x, y) => x - y);
   const el = modal(`<h2>Foto ${pad(n)}</h2><img class="big" src="${urlOf(f)}">
     <div class="mut small">🕒 ${Rep.fTs(f.ts)}<br>📍 ${Rep.fLoc(f)}${f.origem === 'galeria' ? '<br>(importada da galeria)' : ''}</div>
+    <label>Orientação da foto</label><div class="row wrap"><button class="btn sec grow" id="pvert">Em pé</button><button class="btn sec grow" id="pland">Deitado</button><button class="btn sec grow" id="prot180">Girar 180°</button></div>
+    <p class="mut small">Use Em pé ou Deitado para corrigir a posição; Girar 180° corrige uma foto de cabeça para baixo.</p>
     <button class="btn sec block" id="pcr" style="margin-top:10px">✂ Recortar para caber na meia folha${f.cortada ? ' (já recortada)' : ''}</button>
     <button class="btn sec block" id="pfit" style="margin-top:8px">↘ Diminuir foto para caber inteira${f.ajustada ? ' (já ajustada)' : ''}</button>
     ${f.cropBackup ? `<button class="btn sec block" id="pun" style="margin-top:8px">↩ Desfazer ${f.cortada ? 'recorte' : 'redução'}</button>` : ''}
@@ -321,6 +364,17 @@ async function photoSheet(id, fromCam) {
     <div class="row wrap" style="margin-top:12px"><button class="btn grow" id="ps">Salvar</button>${fromCam ? '<button class="btn sec grow" id="pn">Salvar e nova foto</button>' : ''}</div>
     <div class="row sp" style="margin-top:10px"><button class="btn bad sm" id="pdel">Excluir foto</button><button class="btn ghost sm" id="pc">Fechar</button></div>`);
   const save = async () => { f.descricao = $('#pd').value.trim(); f.notas = nums.map(k => ({ n: k, txt: (el.querySelector(`.pn[data-n="${k}"]`)?.value || '').trim() })); await DB.put('fotos', f); const v = await DB.get('vistorias', f.vistoriaId); await touchV(v); };
+  const rotateAndRefresh = async (degrees, orientation) => {
+    await save(); closeModal();
+    try {
+      const changed = orientation ? await setPhotoOrientation(f, orientation) : (await rotatePhoto(f, degrees), true);
+      if (!changed) toast(orientation === 'portrait' ? 'A foto já está em pé.' : 'A foto já está deitada.');
+    } catch (err) { toast('Não foi possível girar a foto: ' + err.message, 5000); }
+    await route(); photoSheet(f.id, fromCam);
+  };
+  el.querySelector('#pvert').onclick = () => rotateAndRefresh(90, 'portrait');
+  el.querySelector('#pland').onclick = () => rotateAndRefresh(90, 'landscape');
+  el.querySelector('#prot180').onclick = () => rotateAndRefresh(180);
   el.querySelector('#pcr').onclick = async () => { await save(); closeModal(); await recortarFoto(f); await route(); photoSheet(f.id, fromCam); };
   el.querySelector('#pfit').onclick = async () => { await save(); closeModal(); await recortarFoto(f, 'fit'); await route(); photoSheet(f.id, fromCam); };
   const pun = el.querySelector('#pun'); if (pun) pun.onclick = async () => { await save(); closeModal(); await desfazerRecorte(f); await route(); photoSheet(f.id, fromCam); };
@@ -590,7 +644,7 @@ async function vVistoria(view, id) {
       <p class="mut small">Cada foto recebe data, hora e coordenadas GPS do momento do registro${S.carimbo ? ', também gravadas na própria imagem' : ''}. Vídeos não recebem carimbo nem localização. Permita a localização quando o aparelho pedir.</p>
       <div class="photos">${fotos.map((f, i) => `<div class="ph" data-p="${f.id}"><img src="${urlOf(f)}" loading="lazy" alt="Foto ${i + 1}"><b>${pad(i + 1)}</b><span class="gps">${f.lat != null ? '📍' : '—'}</span></div>`).join('')}</div>
       ${fotos.length ? '' : '<div class="empty">Nenhuma foto ainda.</div>'}
-      <hr><h3>Vídeos (${videos.length})</h3><p class="mut small">Grave vídeos sem som de até 30 segundos pela câmera do app, ou escolha vídeos da galeria. Limites: 40 MB por arquivo e 100 MB por vistoria. Os arquivos ficam neste aparelho e entram no backup; formatos sem suporte de reprodução continuam armazenados para exportação.</p>
+      <hr><h3>Vídeos (${videos.length})</h3><p class="mut small">Grave vídeos sem som de até 30 segundos pela câmera do app; a orientação segue a posição do celular. Ou escolha vídeos da galeria. Limites: 40 MB por arquivo e 100 MB por vistoria. Os arquivos ficam neste aparelho e entram no backup; formatos sem suporte de reprodução continuam armazenados para exportação.</p>
       <div class="row wrap"><button class="btn grow" id="vcam">🎥 Gravar vídeo (até 30 s)</button><button class="btn sec grow" id="vgal">📁 Escolher vídeo</button></div>
       <div class="media-list">${videos.map((x, i) => `<div class="card media-card"><video class="media-video" src="${videoUrlOf(x)}" controls playsinline preload="metadata" aria-label="Vídeo ${i + 1}: ${esc(x.nome)}"></video><b>${esc(x.nome)}</b><div class="mut small">${Rep.fTs(x.ts)} · ${((x.size || x.blob.size) / 1048576).toFixed(1)} MB · ${esc(x.descricao || 'Sem descrição')}</div><button class="btn sec sm" data-v="${x.id}" style="margin-top:8px">Descrição e opções</button></div>`).join('')}</div>
       ${videos.length ? '' : '<div class="empty">Nenhum vídeo registrado.</div>'}`;
@@ -898,7 +952,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.32 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.33 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };

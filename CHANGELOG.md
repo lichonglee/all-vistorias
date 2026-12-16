@@ -1,5 +1,11 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.33 · 16/12/2026
+
+- Aguarda a resolução da localização e tenta obter o GPS novamente antes de salvar fotos capturadas pela câmera.
+- Adiciona correção de orientação das fotos para retrato, paisagem e rotação de 180°.
+- Grava vídeo sem som diretamente da câmera e preserva a orientação vertical ou horizontal do celular.
+
 ## 1.0.32 · 16/12/2026
 
 - Mantém a captura direta de fotos pela câmera do aparelho.
