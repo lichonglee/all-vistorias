@@ -269,6 +269,7 @@ async function recordVideo() {
     recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
     recorder.onerror = () => { toast('Erro durante a gravação. Tente novamente.', 4500); closeModal(); };
     recorder.onstop = () => {
+      if (closed) return;
       const durationS = Math.min(30, (Date.now() - started) / 1000);
       showReview(new Blob(chunks, { type: recorder.mimeType || mime || 'video/webm' }), durationS);
     };
