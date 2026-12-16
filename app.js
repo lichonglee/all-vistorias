@@ -1028,7 +1028,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.34 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.35 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };
@@ -1065,6 +1065,14 @@ async function exportBackup(obraId) {
   parts.push(']}');
   baixar(new Blob(parts, { type: 'application/json' }), `ALL-Vistorias_backup_${obraId ? 'obra_' : ''}${hoje()}.json`);
 }
+$('#camIn').addEventListener('change', e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (files.length) addPhotos(files, 'cam').catch(err => { console.error(err); toast('Não foi possível salvar a foto: ' + err.message, 6000); });
+});
+$('#galIn').addEventListener('change', e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (files.length) addPhotos(files, 'gal').catch(err => { console.error(err); toast('Não foi possível importar as fotos: ' + err.message, 6000); });
+});
 $('#vidCamIn').addEventListener('change', async e => {
   const files = [...e.target.files]; e.target.value = '';
   try { if (files.length) await addVideos(files, 'camera'); } catch (err) { console.error(err); toast(err.message, 5500); }

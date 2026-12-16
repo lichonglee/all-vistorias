@@ -1,5 +1,10 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.35 · 16/12/2026
+
+- Corrige o retorno da câmera e da galeria: as fotos selecionadas agora são recebidas e encaminhadas ao salvamento.
+- Mantém a espera pelo GPS antes de salvar fotos da câmera.
+
 ## 1.0.34 · 16/12/2026
 
 - A captura de fotos abre primeiro a câmera e aguarda a localização antes de salvar; tenta novamente o GPS quando necessário.
