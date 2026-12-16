@@ -2,7 +2,8 @@
 
 ## 1.0.37 · 16/12/2026
 
-- No PDF somente de fotos, remove a tarja diagonal “RASCUNHO” e mantém o cabeçalho de identificação.
+- No PDF somente de fotos, mantém o cabeçalho de identificação e remove a tarja diagonal “RASCUNHO”.
+- Acrescenta ao manual a opção de salvar em PDF e esclarece o uso da câmera, orientação e localização nas fotos.
 
 
 ## 1.0.36 · 16/12/2026
