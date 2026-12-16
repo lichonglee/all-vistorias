@@ -111,7 +111,7 @@ async function processImage(file, ts, pos, v) {
   let bmp; try { bmp = await createImageBitmap(file); } catch { bmp = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(file); }); }
   const sw = bmp.width, sh = bmp.height, r = Math.min(1, S.maxpx / Math.max(sw, sh)), w = Math.round(sw * r), h = Math.round(sh * r);
   const c = document.createElement('canvas'); c.width = w; c.height = h; const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0, w, h);
-  const stampLines = S.carimbo ? [Rep.fTs(ts) + '  ·  ' + (v.local || 'Local não informado'), Rep.fLoc(pos ? { lat: pos.lat, lon: pos.lon, acc: pos.acc } : {})] : null;
+  const stampLines = S.carimbo ? [Rep.fTs(ts)] : null;
   if (stampLines) await drawStamp(ctx, w, h, stampLines);
   const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.84));
   return { blob, w, h, stampLines };
@@ -1026,7 +1026,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Empresa (cabeçalho e rodapé dos documentos)</h3>${fld('Nome', 'empresa.nome', S)}${fld('CNPJ', 'empresa.cnpj', S)}${fld('Endereço', 'empresa.endereco', S)}<div class="grid2">${fld('Telefone', 'empresa.fone', S)}${fld('E-mail', 'empresa.email', S)}</div></div>
     <div class="card"><h3 style="margin-top:0">Responsável técnico (assinatura)</h3>${fld('Nome', 'rt.nome', S)}<div class="grid2">${fld('Título', 'rt.titulo', S, { ph: 'Ex.: Engenheiro Civil' })}${fld('CREA', 'rt.crea', S, { ph: 'Ex.: 12345/D-DF' })}</div></div>
     <div class="card"><h3 style="margin-top:0">Vistoriador (este aparelho)</h3>${fld('Seu nome (aparece no registro de emissões)', 'usuario', S)}
-      <div class="sw"><input type="checkbox" data-f="carimbo" id="st" ${S.carimbo ? 'checked' : ''}><label for="st">Gravar data, hora e GPS na própria imagem</label></div>
+      <div class="sw"><input type="checkbox" data-f="carimbo" id="st" ${S.carimbo ? 'checked' : ''}><label for="st">Gravar data e hora na própria imagem (a localização aparece na legenda do relatório)</label></div>
       <div class="sw"><input type="checkbox" data-f="guardaOrig" id="go" ${S.guardaOrig !== false ? 'checked' : ''}><label for="go">Guardar também a foto original da câmera (ocupa mais espaço e permite revisá-la antes do relatório)</label></div>
       <label>Tamanho máximo das fotos</label><select data-f="maxpx"><option value="1280" ${S.maxpx == 1280 ? 'selected' : ''}>Leve (1280 px)</option><option value="1600" ${S.maxpx == 1600 ? 'selected' : ''}>Padrão (1600 px)</option><option value="2400" ${S.maxpx == 2400 ? 'selected' : ''}>Alta (2400 px)</option></select></div>
     <div class="card"><h3 style="margin-top:0">PIN do painel administrativo</h3><p class="mut small">Impede que outra pessoa abra o Painel neste aparelho. É uma barreira simples de uso, não criptografia dos dados.</p>
@@ -1034,7 +1034,7 @@ async function vAjustes(view) {
     <div class="card"><h3 style="margin-top:0">Backup e consolidação</h3><p class="mut small">Os dados ficam só neste aparelho. O backup JSON inclui fotos processadas, originais preservados e vídeos. A importação valida o arquivo e grava os registros em uma única transação; se houver falha, nenhuma parte do lote é aplicada.</p>
       <div class="row wrap"><button class="btn sec grow" id="ex">Exportar tudo (.json)</button><button class="btn sec grow" id="im">Importar backup</button></div><div class="mut small" id="stg" style="margin-top:8px"></div></div>
     <div class="card" id="inst"><h3 style="margin-top:0">Instalar no celular</h3><p class="small">Android (Chrome): menu ⋮ → <b>Instalar app</b>.<br>iPhone (Safari): <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>.</p><button class="btn sm" id="ib" hidden>Instalar agora</button></div>
-    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.36 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
+    <p class="mut small" style="text-align:center">ALL Vistorias v1.0.37 · 16/12/2026 · funciona sem internet após o primeiro acesso</p>`;
   bindFields(view, S, () => saveSettings());
   $('#sp').onclick = async () => { const p = $('#pin1').value; if (!/^\d{4,12}$/.test(p)) return toast('Use de 4 a 12 dígitos'); S.pinHash = await sha(p); sessionStorage.setItem('all-adm', S.pinHash); await saveSettings(); toast('PIN definido'); route(); };
   const rp = $('#rp'); if (rp) rp.onclick = async () => { S.pinHash = ''; await saveSettings(); route(); };
