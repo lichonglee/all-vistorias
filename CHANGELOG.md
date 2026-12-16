@@ -1,5 +1,10 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.37 · 16/12/2026
+
+- No PDF somente de fotos, remove a tarja diagonal “RASCUNHO” e mantém o cabeçalho de identificação.
+
+
 ## 1.0.36 · 16/12/2026
 
 - Expande a prévia de gravação e conferência de vídeo para tela inteira, com controles na faixa inferior.
