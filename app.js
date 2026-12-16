@@ -188,7 +188,103 @@ async function addVideos(files, kind) {
 }
 function startVideoCapture(vid, kind) {
   videoTarget = vid;
-  (kind === 'camera' ? $('#vidCamIn') : $('#vidGalIn')).click();
+  if (kind === 'camera') { recordVideo(); return; }
+  $('#vidGalIn').click();
+}
+async function recordVideo() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    toast('A gravação direta não está disponível neste navegador. Vou abrir a câmera do aparelho.', 4500);
+    $('#vidCamIn').click();
+    return;
+  }
+  let stream = null, recorder = null, chunks = [], timer = null, raf = 0, started = 0, rot = 0, recording = false, closed = false, resultUrl = null;
+  const stopStream = () => {
+    clearInterval(timer); cancelAnimationFrame(raf);
+    try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch {}
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      audio: false
+    });
+  } catch (err) {
+    toast('Não foi possível abrir a câmera. Verifique a permissão do navegador e tente novamente.', 5000);
+    return;
+  }
+  const el = modal(
+    '<h2>Gravar vídeo</h2><p class="mut small">Gravação sem som, até 30 segundos. Gire a imagem antes de gravar, se precisar.</p>' +
+    '<video id="vrec-source" autoplay muted playsinline aria-hidden="true" style="display:none"></video>' +
+    '<canvas id="vrec-live" style="width:100%;border-radius:10px;background:#000;max-height:50vh;object-fit:contain"></canvas>' +
+    '<div class="row sp" style="margin-top:8px"><b id="vrec-time">00:00 / 00:30</b><span class="mut small" id="vrec-status">Pronto para gravar</span></div>' +
+    '<div class="row wrap" style="margin-top:10px"><button class="btn sec" id="vrec-rotate" aria-label="Girar a imagem 90 graus">↻ Girar 90°</button>' +
+    '<button class="btn grow" id="vrec-start">● Gravar</button><button class="btn sec grow" id="vrec-stop" hidden>■ Parar</button>' +
+    '<button class="btn ghost" id="vrec-cancel">Cancelar</button></div>',
+    () => { closed = true; stopStream(); if (resultUrl) URL.revokeObjectURL(resultUrl); }
+  );
+  const src = el.querySelector('#vrec-source'); src.srcObject = stream;
+  try { await src.play(); } catch {}
+  const canvas = el.querySelector('#vrec-live'), cx = canvas.getContext('2d');
+  const draw = () => {
+    const vw = src.videoWidth, vh = src.videoHeight;
+    if (vw && vh) {
+      const swap = rot % 180 !== 0, w = swap ? vh : vw, h = swap ? vw : vh;
+      if (!recording && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
+      cx.save(); cx.translate(canvas.width / 2, canvas.height / 2); cx.rotate(rot * Math.PI / 180);
+      cx.drawImage(src, -vw / 2, -vh / 2, vw, vh); cx.restore();
+    }
+    if (!closed) raf = requestAnimationFrame(draw);
+  };
+  raf = requestAnimationFrame(draw);
+  const start = el.querySelector('#vrec-start'), stop = el.querySelector('#vrec-stop');
+  const rotate = el.querySelector('#vrec-rotate'), status = el.querySelector('#vrec-status'), time = el.querySelector('#vrec-time');
+  rotate.onclick = () => { if (!recording) rot = (rot + 90) % 360; };
+  const showReview = (blob, durationS) => {
+    clearInterval(timer); cancelAnimationFrame(raf); stopStream();
+    if (!blob.size) { toast('A gravação ficou vazia. Tente novamente.', 4500); closeModal(); return; }
+    resultUrl = URL.createObjectURL(blob);
+    el.innerHTML = '<h2>Conferir o vídeo</h2><video controls playsinline src="' + resultUrl + '" style="width:100%;border-radius:10px;background:#000;max-height:50vh"></video>' +
+      '<p class="mut small">' + Math.round(durationS) + ' s · ' + (blob.size / 1048576).toFixed(1) + ' MB · sem som</p>' +
+      '<div class="row" style="margin-top:10px"><button class="btn grow" id="vrec-use">Usar este vídeo</button><button class="btn sec" id="vrec-again">Gravar de novo</button></div>' +
+      '<button class="btn ghost block" id="vrec-discard" style="margin-top:8px">Descartar</button>';
+    el.querySelector('#vrec-use').onclick = async () => {
+      const mime = blob.type || 'video/webm', ext = mime.includes('mp4') ? 'mp4' : 'webm';
+      const file = new File([blob], 'camera_' + Date.now() + '.' + ext, { type: mime, lastModified: Date.now() });
+      if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = null; closeModal();
+      try { await addVideos([file], 'camera'); } catch (err) { toast(err.message, 6000); }
+    };
+    el.querySelector('#vrec-again').onclick = () => { if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = null; closeModal(); recordVideo(); };
+    el.querySelector('#vrec-discard').onclick = closeModal;
+  };
+  const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
+    .find(type => MediaRecorder.isTypeSupported?.(type)) || '';
+  start.onclick = () => {
+    chunks = [];
+    try {
+      const out = canvas.captureStream(30);
+      recorder = new MediaRecorder(out, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 6000000 });
+    } catch { toast('Não foi possível iniciar a gravação neste navegador.', 4500); return; }
+    recording = true; rotate.disabled = true; start.hidden = true; stop.hidden = false; status.textContent = 'Gravando…';
+    recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
+    recorder.onerror = () => { toast('Erro durante a gravação. Tente novamente.', 4500); closeModal(); };
+    recorder.onstop = () => {
+      const durationS = Math.min(30, (Date.now() - started) / 1000);
+      showReview(new Blob(chunks, { type: recorder.mimeType || mime || 'video/webm' }), durationS);
+    };
+    recorder.start(1000); started = Date.now();
+    timer = setInterval(() => {
+      const seconds = (Date.now() - started) / 1000;
+      time.textContent = '00:' + String(Math.floor(seconds)).padStart(2, '0') + ' / 00:30';
+      if (seconds >= 30) { status.textContent = 'Limite de 30 s atingido'; stopRecording(); }
+    }, 250);
+  };
+  const stopRecording = () => {
+    clearInterval(timer);
+    try { if (recorder?.state === 'recording') recorder.stop(); } catch {}
+  };
+  stop.onclick = stopRecording;
+  el.querySelector('#vrec-cancel').onclick = closeModal;
 }
 async function videoSheet(id) {
   const f = await DB.get('videos', id); if (!f) return;
@@ -493,8 +589,8 @@ async function vVistoria(view, id) {
       <p class="mut small">Cada foto recebe data, hora e coordenadas GPS do momento do registro${S.carimbo ? ', também gravadas na própria imagem' : ''}. Vídeos não recebem carimbo nem localização. Permita a localização quando o aparelho pedir.</p>
       <div class="photos">${fotos.map((f, i) => `<div class="ph" data-p="${f.id}"><img src="${urlOf(f)}" loading="lazy" alt="Foto ${i + 1}"><b>${pad(i + 1)}</b><span class="gps">${f.lat != null ? '📍' : '—'}</span></div>`).join('')}</div>
       ${fotos.length ? '' : '<div class="empty">Nenhuma foto ainda.</div>'}
-      <hr><h3>Vídeos (${videos.length})</h3><p class="mut small">Adicione vídeos curtos de até 40 MB cada e 100 MB por vistoria. Os arquivos ficam neste aparelho e entram no backup; formatos sem suporte de reprodução continuam armazenados para exportação.</p>
-      <div class="row wrap"><button class="btn grow" id="vcam">🎥 Gravar vídeo</button><button class="btn sec grow" id="vgal">📁 Escolher vídeo</button></div>
+      <hr><h3>Vídeos (${videos.length})</h3><p class="mut small">Grave vídeos sem som de até 30 segundos pela câmera do app, ou escolha vídeos da galeria. Limites: 40 MB por arquivo e 100 MB por vistoria. Os arquivos ficam neste aparelho e entram no backup; formatos sem suporte de reprodução continuam armazenados para exportação.</p>
+      <div class="row wrap"><button class="btn grow" id="vcam">🎥 Gravar vídeo (até 30 s)</button><button class="btn sec grow" id="vgal">📁 Escolher vídeo</button></div>
       <div class="media-list">${videos.map((x, i) => `<div class="card media-card"><video class="media-video" src="${videoUrlOf(x)}" controls playsinline preload="metadata" aria-label="Vídeo ${i + 1}: ${esc(x.nome)}"></video><b>${esc(x.nome)}</b><div class="mut small">${Rep.fTs(x.ts)} · ${((x.size || x.blob.size) / 1048576).toFixed(1)} MB · ${esc(x.descricao || 'Sem descrição')}</div><button class="btn sec sm" data-v="${x.id}" style="margin-top:8px">Descrição e opções</button></div>`).join('')}</div>
       ${videos.length ? '' : '<div class="empty">Nenhum vídeo registrado.</div>'}`;
     $('#cam').onclick = () => startCapture(v.id, 'cam'); $('#gal').onclick = () => startCapture(v.id, 'gal');
