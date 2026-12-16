@@ -1,5 +1,10 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.32 · 16/12/2026
+
+- Mantém a captura direta de fotos pela câmera do aparelho.
+- Adiciona gravação de vídeo no app, sem áudio, até 30 segundos, com rotação, prévia e opção de regravar.
+
 ## 1.0.30 · 14/12/2026
 
 - Ajusta os PDFs para apresentar as fotos ampliadas em sequência, sem forçar uma página para cada imagem; mantém a proporção e quebra a página apenas quando necessário.
