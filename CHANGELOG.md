@@ -1,5 +1,10 @@
 # Histórico de versões — ALL Vistorias
 
+## 1.0.38 · 16/12/2026
+
+- Corrige erro que impedia abrir o Painel administrativo ao inicializar os filtros.
+
+
 ## 1.0.37 · 16/12/2026
 
 - No PDF somente de fotos, mantém o cabeçalho de identificação e remove a tarja diagonal “RASCUNHO”.
